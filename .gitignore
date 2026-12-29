@@ -44,3 +44,5 @@ __screenshots__/
 # Local review notes
 REVIEW.md
 .agent-workflow
+.agents
+.claude
