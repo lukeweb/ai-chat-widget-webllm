@@ -91,13 +91,13 @@ Load the generated entry file as a module script, ideally marking it so the widg
 - `data-content-src` (or a `content-src` attribute on a pre-created `<ai-chat-widget>` element) points to a JSON file with the system prompt and knowledge base, so the widget can be reused without a rebuild. Changing the `content-src` attribute later reloads the content.
 - `data-lang` (or a `lang` attribute on the element) selects the interface language (`en` or `pl`). Without it the widget uses `<html lang>`, then the browser language, then English.
 - The content file is `{ "systemPrompt": "... {{contact}} ...", "contact": "Phone: ...", "knowledgeBase": { "en": [{ "title", "content", "keywords": [] }], "pl": [...] } }`. `contact` is the single source of contact details: it is inserted into the prompt through `{{contact}}` and added to the knowledge base as a generated entry, so do not repeat contact details in other entries. If the file cannot be loaded or is invalid, the built-in defaults are used and a warning is logged. Content applies to the whole page (one model per page).
-- Hosts that want to unload the model call `document.querySelector("ai-chat-widget").destroy()`. Removing or moving the element never unloads the model.
+- Hosts that want to unload the model call `document.querySelector("ai-chat-widget").destroy()`. Removing or moving the element never unloads the model. `destroy()` also stops a download or a reply that is still running.
 - **CSP and hosting:** the Web Worker is created from the script's origin, so a strict Content Security Policy needs `worker-src` (and `script-src`) to allow that origin, and cross-origin hosting needs CORS headers on the worker and chunk files.
 
 ## How it works
 
 1. The entry point registers the widget using the configured custom element name and mounts it on the page. The model is not downloaded at page load.
-2. When the visitor first opens the chat, the AI engine checks for a WebGPU adapter and initializes the configured WebLLM model in a web worker. The widget observes the engine status and shows preparation progress when available, initialization state, or an error with a retry option.
+2. When the visitor first opens the chat, the AI engine checks for a WebGPU adapter and initializes the configured WebLLM model in a web worker. The widget observes the engine status and shows preparation progress when available, initialization state, or an error with a retry option. The error bar gives advice for the failure reason (`unsupported`, `network`, `storage`, `gpu` or `unknown`), in the visitor's language and without the technical text, which goes only to the console and to the status `message` for developers. The same bar appears if the model fails after it was ready; the conversation and the draft stay. Stop and "New chat" take effect at once, even while the model or the content file is still being waited for.
 3. User messages are sent to the local model. Response tokens stream into the chat, and recent exchanges are kept in memory for conversation context.
 4. The model ID, conversation history limit, teaser timings, and element name are read from `.env` during the Vite build.
 

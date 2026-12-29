@@ -17,10 +17,18 @@ const en = {
   statusPreparing: "Preparing model: {percent}%",
   statusInitializing: "Preparing the model…",
   statusReady: "Ready to chat",
-  statusError: "Model failed to load",
+  statusError: "Model unavailable",
   statusCancelled: "Model initialization was cancelled",
   statusUnknown: "Model status unavailable",
-  barError: "The model could not be loaded. Check that your browser supports WebGPU, then retry.",
+  barErrorUnsupported:
+    "Your browser or device cannot run the assistant. Update your browser, or try another browser or device.",
+  barErrorNetwork: "The model could not be downloaded. Check your internet connection, then retry.",
+  barErrorStorage:
+    "The browser does not have enough space to store the model. Free up disk space or leave private browsing, then retry.",
+  barErrorGpu:
+    "The graphics processor stopped responding or ran out of memory. Close other tabs and apps, then retry.",
+  barErrorUnknown:
+    "The assistant could not start or stopped working. Retry, and if that does not help, reload the page.",
   barCancelled: "Model loading was interrupted.",
   retry: "Retry",
   noticeModelError: "The model could not be loaded. Retry loading before sending your message.",
@@ -52,11 +60,19 @@ const pl: Record<MessageKey, string> = {
   statusPreparing: "Przygotowywanie modelu: {percent}%",
   statusInitializing: "Przygotowywanie modelu…",
   statusReady: "Gotowy do rozmowy",
-  statusError: "Nie udało się wczytać modelu",
+  statusError: "Model niedostępny",
   statusCancelled: "Inicjalizacja modelu została anulowana",
   statusUnknown: "Stan modelu jest niedostępny",
-  barError:
-    "Nie udało się wczytać modelu. Sprawdź, czy Twoja przeglądarka obsługuje WebGPU, i spróbuj ponownie.",
+  barErrorUnsupported:
+    "Ta przeglądarka lub to urządzenie nie obsługuje asystenta. Zaktualizuj przeglądarkę albo użyj innej przeglądarki lub innego urządzenia.",
+  barErrorNetwork:
+    "Nie udało się pobrać modelu. Sprawdź połączenie z internetem i spróbuj ponownie.",
+  barErrorStorage:
+    "Przeglądarka nie ma miejsca na zapisanie modelu. Zwolnij miejsce na dysku lub wyjdź z trybu prywatnego i spróbuj ponownie.",
+  barErrorGpu:
+    "Układ graficzny przestał odpowiadać lub zabrakło mu pamięci. Zamknij inne karty i aplikacje, a potem spróbuj ponownie.",
+  barErrorUnknown:
+    "Asystent nie uruchomił się lub przestał działać. Spróbuj ponownie, a jeśli to nie pomoże, odśwież stronę.",
   barCancelled: "Wczytywanie modelu zostało przerwane.",
   retry: "Spróbuj ponownie",
   noticeModelError: "Nie udało się wczytać modelu. Ponów wczytywanie, zanim wyślesz wiadomość.",

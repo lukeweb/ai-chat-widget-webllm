@@ -16,6 +16,8 @@ import {
 } from "@/services/aiEngine";
 import { createTeaserScheduler } from "@/services/teaser";
 import { createTranslator, resolveLocale } from "@/i18n/messages";
+import type { MessageKey } from "@/i18n/messages";
+import type { FailureReason } from "@/services/engineErrors";
 
 const props = defineProps<{ lang?: string }>();
 
@@ -52,6 +54,14 @@ const teaserScheduler = createTeaserScheduler({
   },
   canShow: () => !open.value,
 });
+
+const BAR_ERROR_KEYS: Record<FailureReason, MessageKey> = {
+  unsupported: "barErrorUnsupported",
+  network: "barErrorNetwork",
+  storage: "barErrorStorage",
+  gpu: "barErrorGpu",
+  unknown: "barErrorUnknown",
+};
 
 const modelStatusLabel = computed(() => {
   switch (modelStatus.value.state) {
@@ -260,7 +270,7 @@ onBeforeUnmount(() => {
         <!-- Progress is shown in the header; this bar only carries notices and recovery actions. -->
         <div v-if="showStatusBar" class="model-status" role="status" aria-live="polite">
           <span v-if="modelStatus.state === 'error'">
-            {{ t("barError") }}
+            {{ t(BAR_ERROR_KEYS[modelStatus.reason]) }}
           </span>
           <span v-else-if="modelStatus.state === 'cancelled'">
             {{ t("barCancelled") }}

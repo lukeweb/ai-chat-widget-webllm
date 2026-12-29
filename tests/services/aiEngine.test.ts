@@ -154,23 +154,15 @@ describe("aiEngine", () => {
       expect(createEngine).toHaveBeenCalledTimes(2);
     });
 
-    it("unloads an engine created after disposal during initialization", async () => {
-      let resolveCreation!: (engine: EngineStub) => void;
-      createEngine.mockReturnValue(
-        new Promise<EngineStub>((resolve) => {
-          resolveCreation = resolve;
-        })
-      );
+    it("terminates the worker and rejects at once when disposed while the load never settles", async () => {
+      createEngine.mockReturnValue(new Promise<EngineStub>(() => {}));
       const initialization = api.initEngine(jest.fn());
-      const worker = MockWorker.instances[0];
 
-      await api.disposeEngine();
-      const engine = makeEngine();
-      resolveCreation(engine);
+      const disposed = api.disposeEngine();
 
-      await expect(initialization).rejects.toThrow("Engine was disposed during initialization");
-      expect(engine.unload).toHaveBeenCalledTimes(1);
-      expect(worker?.terminated).toBe(true);
+      expect(MockWorker.instances[0]?.terminated).toBe(true);
+      await expect(initialization).rejects.toThrow("Model initialization was cancelled");
+      await disposed;
     });
   });
 
@@ -219,7 +211,11 @@ describe("aiEngine", () => {
       createEngine.mockRejectedValueOnce(new Error("download failed"));
 
       await expect(api.initializeModel()).rejects.toThrow("download failed");
-      expect(api.modelStatus.value).toEqual({ state: "error", message: "download failed" });
+      expect(api.modelStatus.value).toEqual({
+        state: "error",
+        message: "download failed",
+        reason: "unknown",
+      });
 
       const engine = makeEngine();
       createEngine.mockResolvedValueOnce(engine);
@@ -238,17 +234,13 @@ describe("aiEngine", () => {
       expect(api.modelStatus.value).toEqual({
         state: "error",
         message: "WebGPU is unavailable or no compatible adapter was found.",
+        reason: "unsupported",
       });
     });
 
     it("shares concurrent initialization and marks disposal during load as cancelled", async () => {
       mockAvailableWebGpu();
-      let resolveCreation!: (engine: EngineStub) => void;
-      createEngine.mockReturnValue(
-        new Promise<EngineStub>((resolve) => {
-          resolveCreation = resolve;
-        })
-      );
+      createEngine.mockReturnValue(new Promise<EngineStub>(() => {}));
 
       const first = api.initializeModel();
       const second = api.initializeModel();
@@ -256,13 +248,12 @@ describe("aiEngine", () => {
       expect(createEngine).toHaveBeenCalledTimes(1);
 
       const disposed = api.disposeEngine();
-      const engine = makeEngine();
-      resolveCreation(engine);
 
+      await expect(first).rejects.toThrow("Model initialization was cancelled");
+      await expect(second).rejects.toThrow("Model initialization was cancelled");
       await disposed;
-      await expect(first).rejects.toThrow("Engine was disposed during initialization");
-      await expect(second).rejects.toThrow("Engine was disposed during initialization");
-      expect(engine.unload).toHaveBeenCalledTimes(1);
+      expect(MockWorker.instances).toHaveLength(1);
+      expect(MockWorker.instances[0]?.terminated).toBe(true);
       expect(api.modelStatus.value).toEqual({ state: "cancelled" });
     });
   });
@@ -288,15 +279,70 @@ describe("aiEngine", () => {
       expect(api.modelStatus.value).toEqual({ state: "cancelled" });
     });
 
+    it("rejects every pending start when disposed while the adapter request never settles", async () => {
+      mockAvailableWebGpu(
+        jest.fn<() => Promise<unknown>>().mockReturnValue(new Promise(() => {}))
+      );
+
+      const first = api.initializeModel();
+      const second = api.initializeModel();
+      await api.disposeEngine();
+
+      await expect(first).rejects.toThrow("Model initialization was cancelled");
+      await expect(second).rejects.toThrow("Model initialization was cancelled");
+      expect(MockWorker.instances).toHaveLength(0);
+      expect(api.modelStatus.value).toEqual({ state: "cancelled" });
+    });
+
+    it.each<[string, (resolve: (adapter: unknown) => void, reject: (error: Error) => void) => void]>([
+      ["an adapter", (resolve) => resolve({})],
+      ["no adapter", (resolve) => resolve(null)],
+      ["a rejection", (_resolve, reject) => reject(new Error("late adapter failure"))],
+    ])("restarts before the old adapter request ends with %s", async (_answer, settleOldRequest) => {
+      let resolveOld!: (adapter: unknown) => void;
+      let rejectOld!: (error: Error) => void;
+      let resolveNew!: (adapter: unknown) => void;
+      mockAvailableWebGpu(
+        jest
+          .fn<() => Promise<unknown>>()
+          .mockReturnValueOnce(
+            new Promise((resolve, reject) => {
+              resolveOld = resolve;
+              rejectOld = reject;
+            })
+          )
+          .mockReturnValueOnce(
+            new Promise((resolve) => {
+              resolveNew = resolve;
+            })
+          )
+      );
+      createEngine.mockResolvedValue(makeEngine());
+
+      const cancelled = api.initializeModel();
+      const disposed = api.disposeEngine();
+      const restarted = api.initializeModel();
+      await disposed;
+      await expect(cancelled).rejects.toThrow("Model initialization was cancelled");
+
+      settleOldRequest(resolveOld, rejectOld);
+      await flushAsync();
+      expect(api.modelStatus.value).toEqual({ state: "initializing" });
+      expect(MockWorker.instances).toHaveLength(0);
+
+      resolveNew({});
+      await restarted;
+      expect(api.modelStatus.value).toEqual({ state: "ready" });
+      expect(MockWorker.instances).toHaveLength(1);
+      expect(MockWorker.instances[0]?.terminated).toBe(false);
+    });
+
     it("ignores progress events that arrive after disposal", async () => {
       mockAvailableWebGpu();
       let progress!: (report: { progress: number; text: string }) => void;
-      let resolveCreation!: (engine: EngineStub) => void;
       createEngine.mockImplementation((_worker, _modelId, options) => {
         progress = options.initProgressCallback;
-        return new Promise<EngineStub>((resolve) => {
-          resolveCreation = resolve;
-        });
+        return new Promise<EngineStub>(() => {});
       });
 
       const init = api.initializeModel();
@@ -304,11 +350,34 @@ describe("aiEngine", () => {
       await api.disposeEngine();
       progress({ progress: 0.5, text: "Fetching param cache" });
       progress({ progress: 0.9, text: "Loading GPU shader modules" });
-      resolveCreation(makeEngine());
 
-      await expect(init).rejects.toThrow();
+      await expect(init).rejects.toThrow("Model initialization was cancelled");
       expect(api.modelStatus.value).toEqual({ state: "cancelled" });
     });
+
+    it.each([0, 1, 2, 3, 4, 5])(
+      "stays cancelled when disposed %i microtasks after the load finishes",
+      async (microtasks) => {
+        mockAvailableWebGpu();
+        let resolveCreation!: (engine: EngineStub) => void;
+        createEngine.mockReturnValue(
+          new Promise<EngineStub>((resolve) => {
+            resolveCreation = resolve;
+          })
+        );
+        // Disposal right after a finished start is fine too, so the start itself may resolve.
+        const init = api.initializeModel().catch(() => undefined);
+        await flushAsync();
+
+        resolveCreation(makeEngine());
+        for (let i = 0; i < microtasks; i++) await Promise.resolve();
+        await api.disposeEngine();
+        await init;
+
+        expect(api.modelStatus.value).toEqual({ state: "cancelled" });
+        await expect(api.sendMessage("Hi", jest.fn())).rejects.toThrow("Engine not initialized");
+      }
+    );
   });
 
   describe("sendMessage and conversation controls", () => {
@@ -370,14 +439,13 @@ describe("aiEngine", () => {
       await expect(api.sendMessage("second", jest.fn())).rejects.toThrow(
         "Generation already in progress"
       );
-      expect(() => api.resetConversation()).toThrow("Cannot reset while generating");
       api.abort();
       expect(engine.interruptGenerate).toHaveBeenCalledTimes(1);
       release();
       await firstSend;
     });
 
-    it("does not add empty responses to history and reset clears previous exchanges", async () => {
+    it("does not add empty responses to history and a new chat clears previous exchanges", async () => {
       const engine = await initialize();
       engine.chat.completions.create.mockResolvedValueOnce(stream({ choices: [{}] }));
       await api.sendMessage("empty", jest.fn());
@@ -386,7 +454,7 @@ describe("aiEngine", () => {
         stream({ choices: [{ delta: { content: "answer" } }] })
       );
       await api.sendMessage("question", jest.fn());
-      await api.resetConversation();
+      await api.startNewChat();
 
       engine.chat.completions.create.mockResolvedValueOnce(stream({ choices: [{}] }));
       await api.sendMessage("after reset", jest.fn());
@@ -472,7 +540,7 @@ describe("aiEngine", () => {
       expect(api.isGenerating.value).toBe(false);
     });
 
-    it("startNewChat aborts a running generation, waits for it to settle and clears history", async () => {
+    it("startNewChat ends a running generation at once, closes its stream and clears history", async () => {
       const engine = await initialize();
       engine.chat.completions.create.mockResolvedValue(
         stream({ choices: [{ delta: { content: "First" }, finish_reason: "stop" }] })
@@ -480,30 +548,27 @@ describe("aiEngine", () => {
       await api.sendMessage("kept?", jest.fn());
 
       let release!: () => void;
-      engine.chat.completions.create.mockResolvedValue(
-        (async function* (): AsyncGenerator<Chunk> {
-          await new Promise<void>((resolve) => {
-            release = resolve;
-          });
-          yield { choices: [{ delta: { content: "late" } }] };
-        })()
-      );
-      const running = api.sendMessage("second", jest.fn());
+      const lateStream = (async function* (): AsyncGenerator<Chunk> {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        yield { choices: [{ delta: { content: "late" } }] };
+        yield { choices: [{ delta: { content: "later" } }] };
+      })();
+      engine.chat.completions.create.mockResolvedValue(lateStream);
+      const onToken = jest.fn();
+      const running = api.sendMessage("second", onToken);
       await flushAsync();
 
-      let finished = false;
-      const newChat = api.startNewChat().then(() => {
-        finished = true;
-      });
-      await flushAsync();
+      await api.startNewChat();
       expect(engine.interruptGenerate).toHaveBeenCalled();
-      expect(finished).toBe(false);
+      await expect(running).resolves.toMatchObject({ text: "", aborted: true });
+      expect(api.isGenerating.value).toBe(false);
 
       release();
-      await running;
-      await newChat;
-      expect(finished).toBe(true);
-      expect(api.isGenerating.value).toBe(false);
+      await flushAsync();
+      await expect(lateStream.next()).resolves.toEqual({ done: true, value: undefined });
+      expect(onToken).not.toHaveBeenCalled();
 
       engine.chat.completions.create.mockResolvedValue(
         stream({ choices: [{ delta: { content: "Fresh" }, finish_reason: "stop" }] })
@@ -619,6 +684,70 @@ describe("aiEngine", () => {
       expect(api.isGenerating.value).toBe(false);
     });
 
+    describe("overflow reported as text by the worker client", () => {
+      const overflow =
+        "ContextWindowSizeExceededError: Prompt tokens exceed context window size: number of prompt tokens: 5000; " +
+        "context window size: 4096\nConsider shortening the prompt, or increase `context_window_size`, " +
+        "or using sliding window via `sliding_window_size`.";
+
+      it("maps a rejected model request and keeps the text as the cause", async () => {
+        const engine = await initialize();
+        engine.chat.completions.create.mockRejectedValue(overflow);
+
+        await expect(api.sendMessage("Hi", jest.fn())).rejects.toMatchObject({
+          name: "ContextOverflowError",
+          cause: overflow,
+        });
+      });
+
+      it("maps a rejected stream step and keeps the engine loaded", async () => {
+        const engine = await initialize();
+        engine.chat.completions.create.mockResolvedValue({
+          [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(overflow) }),
+        });
+
+        await expect(api.sendMessage("Hi", jest.fn())).rejects.toMatchObject({
+          name: "ContextOverflowError",
+          cause: overflow,
+        });
+        expect(MockWorker.instances[0]?.terminated).toBe(false);
+      });
+    });
+
+    it("fails the engine and logs the original failure when a stream step is rejected", async () => {
+      const engine = await initialize();
+      const consoleError = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      engine.chat.completions.create.mockResolvedValue({
+        [Symbol.asyncIterator]: () => ({ next: () => Promise.reject("DeviceLostError: lost") }),
+      });
+
+      await expect(api.sendMessage("Hi", jest.fn())).rejects.toBe("DeviceLostError: lost");
+
+      expect(api.modelStatus.value).toEqual({
+        state: "error",
+        message: "DeviceLostError: lost",
+        reason: "gpu",
+      });
+      expect(MockWorker.instances[0]?.terminated).toBe(true);
+      expect(consoleError).toHaveBeenCalledWith(expect.any(String), "DeviceLostError: lost");
+      consoleError.mockRestore();
+    });
+
+    it("keeps the engine and closes the stream when the token callback throws", async () => {
+      const engine = await initialize();
+      const reply = stream({ choices: [{ delta: { content: "a" } }] }, { choices: [{}] });
+      engine.chat.completions.create.mockResolvedValue(reply);
+
+      const send = api.sendMessage("Hi", () => {
+        throw new Error("callback failed");
+      });
+
+      await expect(send).rejects.toThrow("callback failed");
+      await flushAsync();
+      expect(MockWorker.instances[0]?.terminated).toBe(false);
+      await expect(reply.next()).resolves.toMatchObject({ done: true });
+    });
+
     it("rethrows other generation errors unchanged", async () => {
       const engine = await initialize();
       const failure = new Error("GPU lost");
@@ -661,6 +790,30 @@ describe("aiEngine", () => {
       await api.sendMessage("And on Sunday?", jest.fn());
 
       expect(retrieveMock).toHaveBeenNthCalledWith(2, "And on Sunday?", "What are your hours?");
+    });
+
+    it("stores a partial reply in history when stopped while the next stream step never settles", async () => {
+      const engine = await initialize();
+      const steps = [
+        Promise.resolve({ done: false as const, value: { choices: [{ delta: { content: "Partial" } }] } }),
+        new Promise<IteratorResult<Chunk>>(() => {}),
+      ];
+      engine.chat.completions.create.mockResolvedValueOnce({
+        [Symbol.asyncIterator]: () => ({ next: () => steps.shift()! }),
+      });
+      const send = api.sendMessage("Question", jest.fn());
+      await flushAsync();
+      api.abort();
+      await expect(send).resolves.toEqual({ text: "Partial", truncated: false, aborted: true });
+
+      engine.chat.completions.create.mockResolvedValueOnce(stream({ choices: [{}] }));
+      await api.sendMessage("Next question", jest.fn());
+
+      const sent = engine.chat.completions.create.mock.calls[1]![0].messages;
+      expect(sent.slice(1, -1)).toEqual([
+        { role: "user", content: "Question" },
+        { role: "assistant", content: "Partial" },
+      ]);
     });
 
     it("stores a partial reply in history when the user aborts and the stream throws", async () => {
