@@ -6,7 +6,7 @@ import vueParser from "vue-eslint-parser";
 
 export default [
   {
-    ignores: ["dist/**", "coverage/**", "node_modules/**"],
+    ignores: ["dist/**", "coverage/**", "node_modules/**", ".agent-workflow/**", ".claude/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
