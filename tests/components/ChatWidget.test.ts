@@ -141,12 +141,16 @@ describe("ChatWidget", () => {
   describe("status display", () => {
     it("shows a friendly message instead of the raw error and offers retry", async () => {
       mountWidget();
-      status.value = { state: "error", message: "TypeError: GPUAdapter is undefined at foo.js:1" };
+      status.value = {
+        state: "error",
+        message: "TypeError: GPUAdapter is undefined at foo.js:1",
+        reason: "unknown",
+      };
       await wrapper.vm.$nextTick();
 
       const bar = wrapper.get(".model-status");
       expect(bar.text()).not.toContain("GPUAdapter");
-      expect(bar.text()).toContain("could not be loaded");
+      expect(bar.text()).toContain("could not start or stopped working");
 
       await bar.get(".retry").trigger("click");
       expect(startEngine).toHaveBeenCalledTimes(1);

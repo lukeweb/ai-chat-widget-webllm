@@ -14,17 +14,23 @@ import {
 import { contentReady, getContent } from "@/services/content";
 import { buildSystemPrompt, buildUserMessage } from "@/services/prompt";
 import EngineWorker from "./aiEngine.worker?worker";
+import { errorMessage, failureReason, isContextOverflow, type FailureReason } from "./engineErrors";
 import { retrieve } from "./retriever";
 
 let engine: MLCEngineInterface | null = null;
 let initPromise: Promise<void> | null = null;
+// Set from creation, so it also identifies the current loading attempt.
 let worker: Worker | null = null;
+// Aborted by destruction and then replaced; every pending start and load is rejected through it.
+let initController = new AbortController();
 
-let generating = false;
+/** Abort reason of a message ended by the visitor or by destruction, not by a failure. */
+const STOPPED = Symbol("stopped");
+// Belongs to the running message; null while nothing is being generated.
+let messageController: AbortController | null = null;
 let settleWaiters: Array<() => void> = [];
 const mutableIsGenerating = shallowRef(false);
 export const isGenerating = readonly(mutableIsGenerating);
-let abortRequested = false;
 let initGeneration = 0;
 
 export type ModelStatus =
@@ -32,7 +38,7 @@ export type ModelStatus =
   | { state: "preparing"; progress: number }
   | { state: "initializing" }
   | { state: "ready" }
-  | { state: "error"; message: string }
+  | { state: "error"; message: string; reason: FailureReason }
   | { state: "cancelled" };
 
 const mutableModelStatus = shallowRef<ModelStatus>({ state: "idle" });
@@ -54,10 +60,6 @@ export class ContextOverflowError extends Error {
   }
 }
 
-const isContextOverflow = (error: unknown): boolean =>
-  error instanceof Error &&
-  (error.name === "ContextWindowSizeExceededError" || /context window size/i.test(error.message));
-
 export const isWebGpuAvailable = async (): Promise<boolean> => {
   if (typeof window === "undefined" || !navigator.gpu) return false;
 
@@ -70,8 +72,31 @@ export const isWebGpuAvailable = async (): Promise<boolean> => {
 
 const INITIALIZATION_CANCELLED_MESSAGE = "Model initialization was cancelled";
 
-const errorMessage = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+const rejectOnDestroy = (reject: (error: Error) => void): void => {
+  const { signal } = initController;
+  signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+};
+
+const reportFailure = (description: string, error: unknown): void => {
+  mutableModelStatus.value = {
+    state: "error",
+    message: errorMessage(error),
+    reason: failureReason(error),
+  };
+  console.error(`[ai-widget] ${description}`, error);
+};
+
+/** Ends a loaded engine that no longer works. The history stays, so the conversation can continue. */
+const failEngine = (error: unknown): void => {
+  const failedWorker = worker;
+  engine = null;
+  worker = null;
+  initPromise = null;
+
+  failedWorker?.terminate();
+  reportFailure("engine failed", error);
+  messageController?.abort(error);
+};
 
 export const initializeModel = async (): Promise<void> => {
   if (mutableModelStatus.value.state === "ready") return;
@@ -81,7 +106,9 @@ export const initializeModel = async (): Promise<void> => {
   mutableModelStatus.value = { state: "initializing" };
 
   try {
-    if (!(await isWebGpuAvailable())) {
+    // The browser may never answer the adapter request, so destruction does not wait for it.
+    const destroyed = new Promise<never>((_, reject) => rejectOnDestroy(reject));
+    if (!(await Promise.race([isWebGpuAvailable(), destroyed]))) {
       throw new Error("WebGPU is unavailable or no compatible adapter was found.");
     }
     if (generation !== initGeneration) {
@@ -96,6 +123,9 @@ export const initializeModel = async (): Promise<void> => {
         mutableModelStatus.value = { state: "initializing" };
       }
     });
+    if (generation !== initGeneration) {
+      throw new Error(INITIALIZATION_CANCELLED_MESSAGE);
+    }
 
     mutableModelStatus.value = { state: "ready" };
   } catch (error) {
@@ -103,38 +133,58 @@ export const initializeModel = async (): Promise<void> => {
       throw error;
     }
 
-    mutableModelStatus.value = { state: "error", message: errorMessage(error) };
-    console.error("[ai-widget] model initialization failed", error);
+    reportFailure("model initialization failed", error);
     throw error;
   }
 };
 
 export const initEngine = async (onProgress: (p: number, text: string) => void): Promise<void> => {
   if (!initPromise) {
-    const generation = initGeneration;
     const newWorker = new EngineWorker();
+    worker = newWorker;
+
+    // WebLLM never settles its requests when the worker dies, so the load is raced against this.
+    const failure = new Promise<never>((_, reject) => {
+      rejectOnDestroy(reject);
+      const onWorkerFailure = (event: Event, message: string): void => {
+        event.preventDefault();
+        if (worker !== newWorker) return;
+
+        const error = new Error(message);
+        reject(error);
+        if (engine) failEngine(error);
+      };
+      newWorker.addEventListener("error", (event) =>
+        // A script that cannot be loaded gives an event without a message.
+        onWorkerFailure(event, event.message || "The AI engine worker failed to load or crashed")
+      );
+      newWorker.addEventListener("messageerror", (event) =>
+        onWorkerFailure(event, "A message from the AI engine worker could not be read")
+      );
+    });
 
     // WebLLM is loaded on demand so that it stays out of the entry bundle.
-    initPromise = import("@mlc-ai/web-llm")
-      .then(({ CreateWebWorkerMLCEngine }) =>
-        CreateWebWorkerMLCEngine(newWorker, MODEL_ID, {
-          initProgressCallback: (r) => {
-            // A disposed engine must not overwrite the cancelled status with late progress events.
-            if (generation === initGeneration) onProgress(r.progress, r.text);
-          },
-        })
-      )
-      .then(async (created) => {
-        if (generation !== initGeneration) {
-          await created.unload();
-          throw new Error("Engine was disposed during initialization");
-        }
+    const load = import("@mlc-ai/web-llm").then(({ CreateWebWorkerMLCEngine }) =>
+      CreateWebWorkerMLCEngine(newWorker, MODEL_ID, {
+        initProgressCallback: (r) => {
+          // An abandoned attempt must not overwrite the status with late progress events.
+          if (worker === newWorker) onProgress(r.progress, r.text);
+        },
+      })
+    );
+
+    initPromise = Promise.race([load, failure])
+      .then((created) => {
+        // Destroyed just as the load finished: the failure promise is already rejected.
+        if (worker !== newWorker) return failure;
         engine = created;
-        worker = newWorker;
       })
       .catch((error) => {
         newWorker.terminate();
-        if (generation === initGeneration) initPromise = null;
+        if (worker === newWorker) {
+          worker = null;
+          initPromise = null;
+        }
 
         throw error;
       });
@@ -163,46 +213,87 @@ const trimHistory = (): void => {
   }
 };
 
+/** Closes an unfinished stream, also one that arrives late, so that the worker releases the model. */
+const closeStream = async (
+  request: Promise<AsyncIterator<ChatCompletionChunk>> | null
+): Promise<void> => {
+  try {
+    await (await request)?.return?.();
+  } catch {
+    // The message has already settled, and a stream that failed needs no closing.
+  }
+};
+
 export const sendMessage = async (
   userMessage: string,
   onToken: (t: string) => void
 ): Promise<{ text: string; truncated: boolean; aborted?: boolean }> => {
   const currentEngine = engine;
   if (!currentEngine) throw new Error("Engine not initialized");
-  if (generating) throw new Error("Generation already in progress");
+  if (messageController) throw new Error("Generation already in progress");
   if (userMessage.length > MAX_INPUT_CHARS) throw new InputTooLongError(MAX_INPUT_CHARS);
   const generation = initGeneration;
-  generating = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  messageController = controller;
   mutableIsGenerating.value = true;
-  abortRequested = false;
+
+  const interrupted = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  // An abort between two waits is noticed by the next check, so it is not an unhandled rejection.
+  interrupted.catch(() => undefined);
+  const untilInterrupted = <T>(wait: Promise<T>): Promise<T> => Promise.race([wait, interrupted]);
+
+  // A failing model request means a broken engine, unless the conversation is just too long.
+  const fromModel = async <T>(request: Promise<T>): Promise<T> => {
+    try {
+      return await untilInterrupted(request);
+    } catch (error) {
+      if (!signal.aborted) {
+        if (isContextOverflow(error)) throw new ContextOverflowError({ cause: error });
+        failEngine(error);
+      }
+      throw error;
+    }
+  };
 
   let fullResponse = "";
   let finishReason: string | null = null;
+  let streamRequest: Promise<AsyncIterator<ChatCompletionChunk>> | null = null;
+  let streamEnded = false;
 
   try {
-    await contentReady();
+    await untilInterrupted(contentReady());
     const previousUserMessage = [...history].reverse().find((message) => message.role === "user");
-    const extContext = await retrieve(
-      userMessage,
-      typeof previousUserMessage?.content === "string" ? previousUserMessage.content : undefined
+    const extContext = await untilInterrupted(
+      retrieve(
+        userMessage,
+        typeof previousUserMessage?.content === "string" ? previousUserMessage.content : undefined
+      )
     );
-    if (abortRequested || generation !== initGeneration || engine !== currentEngine) {
-      return { text: fullResponse, truncated: false, aborted: true };
-    }
+    signal.throwIfAborted();
 
-    const stream: AsyncIterable<ChatCompletionChunk> = await currentEngine.chat.completions.create({
-      messages: [
-        { role: "system", content: buildSystemPrompt(getContent()) },
-        ...history,
-        { role: "user", content: buildUserMessage(extContext, userMessage) },
-      ],
-      stream: true,
-      temperature: 0.1,
-      max_tokens: MAX_OUTPUT_TOKENS,
-    });
+    streamRequest = currentEngine.chat.completions
+      .create({
+        messages: [
+          { role: "system", content: buildSystemPrompt(getContent()) },
+          ...history,
+          { role: "user", content: buildUserMessage(extContext, userMessage) },
+        ],
+        stream: true,
+        temperature: 0.1,
+        max_tokens: MAX_OUTPUT_TOKENS,
+      })
+      .then((stream) => stream[Symbol.asyncIterator]());
+    const iterator = await fromModel(streamRequest);
 
-    for await (const chunk of stream) {
-      const choice = chunk.choices[0];
+    while (true) {
+      signal.throwIfAborted();
+      const step = await fromModel(iterator.next());
+      if (step.done) break;
+
+      const choice = step.value.choices[0];
       const content = choice?.delta?.content;
 
       if (content) {
@@ -211,30 +302,22 @@ export const sendMessage = async (
       }
       if (choice?.finish_reason) finishReason = choice.finish_reason;
     }
+    streamEnded = true;
+    signal.throwIfAborted();
 
-    if (generation === initGeneration && engine === currentEngine) {
-      recordExchange(userMessage, fullResponse);
-    }
-
-    return {
-      text: fullResponse,
-      truncated: finishReason === "length",
-      ...(abortRequested ? { aborted: true } : {}),
-    };
+    recordExchange(userMessage, fullResponse);
+    return { text: fullResponse, truncated: finishReason === "length" };
   } catch (error) {
-    if (abortRequested || generation !== initGeneration || engine !== currentEngine) {
-      // Keep the partial reply the user saw so the model sees it in later turns.
-      if (abortRequested && generation === initGeneration && engine === currentEngine) {
-        recordExchange(userMessage, fullResponse);
-      }
-      return { text: fullResponse, truncated: false, aborted: true };
-    }
-    if (isContextOverflow(error)) throw new ContextOverflowError({ cause: error });
-    throw error;
+    if (!signal.aborted) throw error;
+    if (signal.reason !== STOPPED) throw signal.reason;
+
+    // Keep the partial reply the user saw so the model sees it in later turns.
+    if (generation === initGeneration) recordExchange(userMessage, fullResponse);
+    return { text: fullResponse, truncated: finishReason === "length", aborted: true };
   } finally {
-    generating = false;
+    if (!streamEnded) void closeStream(streamRequest);
+    messageController = null;
     mutableIsGenerating.value = false;
-    abortRequested = false;
     const waiters = settleWaiters;
     settleWaiters = [];
     waiters.forEach((resolve) => resolve());
@@ -242,19 +325,14 @@ export const sendMessage = async (
 };
 
 export const abort = (): void => {
-  if (!generating) return;
-  abortRequested = true;
+  if (!messageController) return;
   engine?.interruptGenerate();
-};
-
-export const resetConversation = (): void => {
-  if (generating) throw new Error("Cannot reset while generating");
-  history.length = 0;
+  messageController.abort(STOPPED);
 };
 
 /** Aborts any generation, waits for it to settle, then clears the conversation history. */
 export const startNewChat = async (): Promise<void> => {
-  if (generating) {
+  if (messageController) {
     const settled = new Promise<void>((resolve) => settleWaiters.push(resolve));
     abort();
     await settled;
@@ -272,10 +350,16 @@ export const disposeEngine = async (): Promise<void> => {
   history.length = 0;
 
   mutableModelStatus.value = { state: "cancelled" };
+  initController.abort(new Error(INITIALIZATION_CANCELLED_MESSAGE));
+  initController = new AbortController();
 
   try {
-    if (generating) currentEngine?.interruptGenerate();
-    await currentEngine?.unload();
+    if (messageController) {
+      messageController.abort(STOPPED);
+      currentEngine?.interruptGenerate();
+    }
+    // Without a loaded engine there is nothing to wait for, so the worker ends its download at once.
+    if (currentEngine) await currentEngine.unload();
   } catch (error) {
     // Disposal is usually fire-and-forget, so report the failure here instead of rejecting.
     console.error("[ai-widget] engine unload failed", error);
