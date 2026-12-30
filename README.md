@@ -37,7 +37,15 @@ VITE_MODEL_SIZE_HINT=about 1 GB
 
 `VITE_MAX_OUTPUT_TOKENS` limits the length of a reply, `VITE_MAX_INPUT_CHARS` limits a user message (also enforced as the textarea `maxlength`), `VITE_MAX_HISTORY_CHARS` is the character budget for remembered conversation (oldest exchanges are dropped first), and `VITE_MODEL_SIZE_HINT` is the download size shown to visitors before the model loads.
 
-These are public build-time settings, not secrets. Vite embeds them in the application bundle. Numeric settings must be positive integers, and `VITE_WIDGET_TAG_NAME` must be a valid custom element name (lowercase, with a hyphen). A setting that is present but invalid fails at startup.
+These are public build-time settings, not secrets. Vite embeds them in the application bundle. Numeric settings must be positive integers, and `VITE_WIDGET_TAG_NAME` must be a valid custom element name (lowercase, with a hyphen).
+
+Vite reads the settings from `.env`, `.env.local`, `.env.<mode>` and `.env.<mode>.local`. A value in the process environment wins over the files.
+
+An invalid setting stops `yarn build` and `yarn dev` with an error. The error lists every invalid setting with its rule and, unless the value is blank, the received value. A failed build leaves the previous `dist/` as it was, so do not deploy after a failed build. If you save an invalid value while `yarn dev` runs, the error appears in the terminal and the server keeps the last valid settings. `yarn preview` serves the existing build and does not check the settings.
+
+A `VITE_` name that is not a setting of the widget gives a warning in the terminal. The warning shows the name and never the value. The build still succeeds, the default is used for the setting you meant, and Vite still includes the value in the public bundle. Check the name for a typo.
+
+The page checks the settings again when the script runs. A script built without the check throws an error that names the invalid setting, and the widget is not mounted.
 
 ## Commands
 
@@ -104,7 +112,7 @@ Load the generated entry file as a module script, ideally marking it so the widg
 1. The entry point registers the widget using the configured custom element name and mounts it on the page. The model is not downloaded at page load.
 2. When the visitor first opens the chat, the AI engine checks for a WebGPU adapter and initializes the configured WebLLM model in a web worker. The widget observes the engine status and shows preparation progress when available, initialization state, or an error with a retry option. The error bar gives advice for the failure reason (`unsupported`, `network`, `storage`, `gpu` or `unknown`), in the visitor's language and without the technical text, which goes only to the console and to the status `message` for developers. The same bar appears if the model fails after it was ready; the conversation and the draft stay. Stop and "New chat" take effect at once, even while the model or the content file is still being waited for.
 3. User messages are sent to the local model. Response tokens stream into the chat, and recent exchanges are kept in memory for conversation context.
-4. The model ID, conversation history limit, teaser timings, and element name are read from `.env` during the Vite build.
+4. The settings (model ID, limits, teaser timings, element name) are read from the `.env` files for the build mode and from the process environment during the Vite build. The build checks them first and stops when one is invalid.
 
 The default system prompt and knowledge base live in `src/config/systemPrompt.ts` and `src/config/knowledgeBase.ts`; they can be replaced at runtime through the content file described above. The interface is available in English and Polish (`src/i18n/messages.ts`), and a "New chat" button clears the conversation.
 

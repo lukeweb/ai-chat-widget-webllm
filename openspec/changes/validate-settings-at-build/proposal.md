@@ -36,4 +36,4 @@ None.
 - **Tests:** new files in `tests/config/`.
 - **Documentation:** `README.md`, `AGENTS.md`.
 - **Dependencies and CI:** no change. The existing CI steps run the new tests and the build.
-- **Order:** after `support-cross-origin-embedding`, which also edits `vite.config.ts`, and before `add-download-consent`.
+- **Order:** before `support-cross-origin-embedding`, which also edits `vite.config.ts`, and before `add-download-consent`.
