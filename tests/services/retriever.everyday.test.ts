@@ -2,7 +2,7 @@ import { describe, expect, it } from "@jest/globals";
 import { getContent } from "../../src/services/content";
 import { retrieve } from "../../src/services/retriever";
 
-const builtIn = getContent().knowledgeBase;
+const builtIn = getContent()!.knowledgeBase;
 
 const expectFirstTitle = async (
   result: Promise<string>,

@@ -40,9 +40,41 @@ describe.each([
   });
 });
 
+it("does not repeat contact details outside the contact string", () => {
+  const text = JSON.stringify([KNOWLEDGE_BASE, KNOWLEDGE_BASE_PL]);
+
+  expect(text).not.toContain("555");
+  expect(text).not.toContain("@");
+});
+
 describe("knowledge base language parity", () => {
-  it("has the same number of entries in both languages", () => {
-    expect(KNOWLEDGE_BASE_PL).toHaveLength(KNOWLEDGE_BASE.length);
+  it("keeps English and Polish entries in the same number and order of topics", () => {
+    expect(KNOWLEDGE_BASE.map((item) => item.title)).toEqual([
+      "Opening Hours",
+      "Address and Parking",
+      "Pricing",
+      "Appointments and Reservations",
+      "Appointment Cancellation",
+      "Dropping Off Your Bike",
+      "Repair Estimates",
+      "Repair Turnaround Time",
+      "Bike Collection",
+      "Warranty",
+      "Payment Methods",
+    ]);
+    expect(KNOWLEDGE_BASE_PL.map((item) => item.title)).toEqual([
+      "Godziny otwarcia",
+      "Adres i parking",
+      "Cennik",
+      "Rezerwacje wizyt",
+      "Anulowanie rezerwacji",
+      "Dostarczenie roweru",
+      "Kosztorys naprawy",
+      "Czas realizacji napraw",
+      "Odbiór roweru",
+      "Gwarancja",
+      "Płatności",
+    ]);
   });
 
   it("keeps prices, durations, phone numbers and addresses identical in paired entries", () => {

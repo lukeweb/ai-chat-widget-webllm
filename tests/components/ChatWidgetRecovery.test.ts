@@ -7,19 +7,16 @@ import { mount, type VueWrapper } from "@vue/test-utils";
 jest.mock("@mlc-ai/web-llm", () => ({ CreateWebWorkerMLCEngine: jest.fn() }));
 jest.mock("../../src/services/retriever", () => ({ retrieve: jest.fn<() => Promise<string>>().mockResolvedValue("") }));
 jest.mock("../../src/services/content", () => ({
-  contentReady: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
-  getContent: jest.fn().mockReturnValue({
-    systemPrompt: "Test prompt",
-    contact: "",
-    knowledgeBase: { en: [] },
-  }),
+  contentReady: jest.fn(),
+  contentStatus: { value: "ready" },
+  retryContent: jest.fn(),
 }));
 
 import { CreateWebWorkerMLCEngine } from "@mlc-ai/web-llm";
 import ChatWidget from "../../src/components/ChatWidget.ce.vue";
 import * as engine from "../../src/services/aiEngine";
 import { retrieve } from "../../src/services/retriever";
-import { contentReady, getContent } from "../../src/services/content";
+import { contentReady } from "../../src/services/content";
 import { MockWorker } from "../mocks/workerMock";
 
 type Chunk = { choices: Array<{ delta?: { content?: string }; finish_reason?: string }> };
@@ -66,8 +63,7 @@ describe("ChatWidget with the real engine service", () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     (retrieve as jest.Mock<() => Promise<string>>).mockResolvedValue("");
-    (contentReady as jest.Mock<() => Promise<void>>).mockResolvedValue(undefined);
-    (getContent as jest.Mock<() => { systemPrompt: string; contact: string; knowledgeBase: { en: never[] } }>).mockReturnValue({
+    jest.mocked(contentReady).mockResolvedValue({
       systemPrompt: "Test prompt",
       contact: "",
       knowledgeBase: { en: [] },
@@ -158,9 +154,7 @@ describe("ChatWidget with the real engine service", () => {
   });
 
   it("[New chat / content never arrives] settles the send and clears the visible conversation", async () => {
-    (contentReady as jest.Mock<() => Promise<void>>).mockReturnValue(
-      new Promise<void>(() => {}),
-    );
+    jest.mocked(contentReady).mockReturnValue(new Promise(() => {}));
     const model = makeEngine();
     create.mockResolvedValue(model);
     await open();

@@ -5,7 +5,8 @@ export interface WidgetElementDeps {
 
 /**
  * Extends the Vue-generated custom element with the page-level integration points:
- * - `content-src`: URL of the runtime content JSON, read on connect and whenever it changes;
+ * - `content-src`: URL of the runtime content JSON, applied on connect and whenever it changes.
+ *   The content service does not fetch a source again that is already loading or loaded;
  * - `destroy()`: explicit opt-in for hosts that want to unload the page-wide model.
  * Removing the element from the DOM never unloads the model by itself.
  */

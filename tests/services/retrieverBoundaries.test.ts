@@ -3,7 +3,7 @@ import type { KnowledgeBase } from "../../src/config/knowledgeBase";
 import { getContent } from "../../src/services/content";
 import { retrieve } from "../../src/services/retriever";
 
-const builtIn = getContent().knowledgeBase;
+const builtIn = getContent()!.knowledgeBase;
 const firstTitle = async (question: string, content = builtIn): Promise<string> =>
   (await retrieve(question, undefined, content)).split("\n", 1)[0] ?? "";
 const entry = (title: string, content: string, keywords: string[] = []): KnowledgeBase => ({

@@ -682,11 +682,7 @@ describe("retrieve with loaded content", () => {
     keywords,
   });
   const mockFetch = (body: unknown) => {
-    globalThis.fetch = jest.fn(async () => ({
-      ok: true,
-      status: 200,
-      text: async () => JSON.stringify(body),
-    })) as unknown as typeof fetch;
+    globalThis.fetch = jest.fn<typeof fetch>(async () => new Response(JSON.stringify(body)));
   };
   const originalFetch = globalThis.fetch;
 
@@ -709,16 +705,29 @@ describe("retrieve with loaded content", () => {
     expect(await retrieve("What is your phone number?")).toContain("Contact\nCall 123");
   });
 
-  it("falls back to the English knowledge base for Polish queries when no Polish one exists", async () => {
+  it.each([
+    ["is absent", {}],
+    ["is empty", { pl: [] }],
+  ])("searches the English entries for a Polish question when the Polish list %s", async (_name, polish) => {
     mockFetch({
       systemPrompt: "Prompt",
       contact: "Call 123",
-      knowledgeBase: { en: [entry("Godziny", "Open daily.", ["godziny"])] },
+      knowledgeBase: { en: [entry("Godziny", "Open daily.", ["godziny"])], ...polish },
     });
 
     await loadContent("/content.json");
 
     expect(await retrieve("godziny otwarcia")).toContain("Godziny\nOpen daily.");
+  });
+
+  it("finds nothing after the first load of a configured source failed", async () => {
+    const warning = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    globalThis.fetch = jest.fn<typeof fetch>().mockRejectedValue(new Error("offline"));
+
+    await loadContent("/content.json");
+
+    expect(await retrieve("What are your opening hours?")).toBe("");
+    warning.mockRestore();
   });
 
   it("prefers the Polish knowledge base for Polish queries when present", async () => {

@@ -85,7 +85,7 @@ No `Content-Length` check is added. It may describe the compressed size or be mi
 
 ### 6. System prompt limit of 4000 characters
 
-The limit applies to the prompt after `{{contact}}` is replaced, by calling `buildSystemPrompt` during validation. Otherwise a long or repeated contact would bypass it. A longer prompt rejects the file with a reason that names the limit.
+The limit applies to the prompt after `{{contact}}` is replaced. Otherwise a long or repeated contact would bypass it. Validation calculates that length without building the prompt, because a small file can expand to many megabytes; the calculation and `buildSystemPrompt` share one definition of the placeholder. A longer prompt rejects the file with a reason that names the limit.
 
 The number is an estimate, not a measurement. At 3 characters per token, 4000 prompt, 2400 knowledge and 1000 question characters plus 512 reply tokens use about 2980 of the model's 4096 tokens, so a first message fits. `tune-context-budget` may adjust it.
 

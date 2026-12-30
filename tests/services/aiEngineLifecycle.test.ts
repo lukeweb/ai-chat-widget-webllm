@@ -1,9 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals";
+import type { Content } from "../../src/services/content";
 
-jest.mock("../../src/services/content", () => ({
-  contentReady: jest.fn(),
-  getContent: jest.fn(() => ({ systemPrompt: "test", knowledgeBase: [] })),
-}));
+jest.mock("../../src/services/content", () => ({ contentReady: jest.fn() }));
 jest.mock("../../src/services/retriever", () => ({ retrieve: jest.fn() }));
 jest.mock("@mlc-ai/web-llm", () => ({ CreateWebWorkerMLCEngine: jest.fn() }));
 
@@ -32,7 +30,7 @@ describe("aiEngine lifecycle from public API", () => {
   let api: typeof import("../../src/services/aiEngine");
   let createEngine: jest.Mock<Creator>;
   let retrieve: jest.Mock<(content: string, previousContent?: string) => Promise<string>>;
-  let contentReady: jest.Mock<() => Promise<void>>;
+  let contentReady: jest.Mock<() => Promise<Content | null>>;
   let workers: typeof import("../mocks/workerMock").default;
 
   beforeEach(() => {
@@ -40,9 +38,9 @@ describe("aiEngine lifecycle from public API", () => {
     jest.clearAllMocks();
     createEngine = (jest.requireMock("@mlc-ai/web-llm") as { CreateWebWorkerMLCEngine: jest.Mock<Creator> }).CreateWebWorkerMLCEngine;
     retrieve = (jest.requireMock("../../src/services/retriever") as { retrieve: jest.Mock<(content: string, previousContent?: string) => Promise<string>> }).retrieve;
-    contentReady = (jest.requireMock("../../src/services/content") as { contentReady: jest.Mock<() => Promise<void>> }).contentReady;
+    contentReady = (jest.requireMock("../../src/services/content") as { contentReady: jest.Mock<() => Promise<Content | null>> }).contentReady;
     retrieve.mockResolvedValue("context");
-    contentReady.mockResolvedValue(undefined);
+    contentReady.mockResolvedValue({ systemPrompt: "test", contact: "", knowledgeBase: { en: [] } });
     workers = jest.requireActual<typeof import("../mocks/workerMock")>("../mocks/workerMock").default;
     workers.instances.length = 0;
     Object.defineProperty(globalThis, "window", { value: {}, configurable: true });

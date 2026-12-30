@@ -15,6 +15,10 @@ const isGenerating = shallowRef(false);
 const disposeEngine = jest.fn();
 const destroyEngine = jest.fn();
 
+jest.mock("../../src/services/content", () => ({
+  contentStatus: shallowRef("ready"),
+  retryContent: jest.fn(),
+}));
 jest.mock("../../src/services/aiEngine", () => ({
   modelStatus: status,
   sendMessage: (...args: [string, (t: string) => void]) => sendMessage(...args),

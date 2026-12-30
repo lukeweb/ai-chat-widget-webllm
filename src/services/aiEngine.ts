@@ -11,7 +11,7 @@ import {
   MAX_OUTPUT_TOKENS,
   MODEL_ID,
 } from "@/config/appConfig";
-import { contentReady, getContent } from "@/services/content";
+import { contentReady } from "@/services/content";
 import { buildSystemPrompt, buildUserMessage } from "@/services/prompt";
 import EngineWorker from "./aiEngine.worker?worker";
 import { errorMessage, failureReason, isContextOverflow, type FailureReason } from "./engineErrors";
@@ -57,6 +57,14 @@ export class ContextOverflowError extends Error {
   constructor(options?: ErrorOptions) {
     super("The conversation no longer fits into the model's context window", options);
     this.name = "ContextOverflowError";
+  }
+}
+
+/** The configured content could not be loaded, so there is nothing to answer from. */
+export class ContentUnavailableError extends Error {
+  constructor() {
+    super("The assistant's content is unavailable");
+    this.name = "ContentUnavailableError";
   }
 }
 
@@ -264,12 +272,15 @@ export const sendMessage = async (
   let streamEnded = false;
 
   try {
-    await untilInterrupted(contentReady());
+    // The whole message uses this version, even if other content is loaded in the meantime.
+    const activeContent = await untilInterrupted(contentReady());
+    if (!activeContent) throw new ContentUnavailableError();
     const previousUserMessage = [...history].reverse().find((message) => message.role === "user");
     const extContext = await untilInterrupted(
       retrieve(
         userMessage,
-        typeof previousUserMessage?.content === "string" ? previousUserMessage.content : undefined
+        typeof previousUserMessage?.content === "string" ? previousUserMessage.content : undefined,
+        activeContent.knowledgeBase
       )
     );
     signal.throwIfAborted();
@@ -277,7 +288,7 @@ export const sendMessage = async (
     streamRequest = currentEngine.chat.completions
       .create({
         messages: [
-          { role: "system", content: buildSystemPrompt(getContent()) },
+          { role: "system", content: buildSystemPrompt(activeContent) },
           ...history,
           { role: "user", content: buildUserMessage(extContext, userMessage) },
         ],

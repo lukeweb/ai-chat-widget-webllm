@@ -120,7 +120,7 @@ const baseFor = (knowledgeBase: KnowledgeBases, lang: string): KnowledgeBase[] =
 export const retrieve = async (
   content: string,
   previousContent?: string,
-  knowledgeBase: KnowledgeBases = getContent().knowledgeBase
+  knowledgeBase: KnowledgeBases = getContent()?.knowledgeBase ?? { en: [] }
 ): Promise<string> => {
   const lang = resolveLanguage(content, knowledgeBase, previousContent);
   const base = baseFor(knowledgeBase, lang);
