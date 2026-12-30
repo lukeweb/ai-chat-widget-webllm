@@ -136,6 +136,7 @@ describe("loadContent", () => {
     ["keywords not an array", validBody({ knowledgeBase: { en: [entry("T", "C", "k")] } })],
     ["non-string keyword", validBody({ knowledgeBase: { en: [entry("T", "C", ["k", 1])] } })],
     ["invalid pl entry", validBody({ knowledgeBase: { en: [entry()], pl: [entry("")] } })],
+    ["null pl", validBody({ knowledgeBase: { en: [entry()], pl: null } })],
   ])("keeps the defaults and warns once for %s", async (_name, body) => {
     fetchMock.mockResolvedValue(respondWith(body));
 

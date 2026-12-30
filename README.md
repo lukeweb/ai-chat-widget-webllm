@@ -105,11 +105,19 @@ The default system prompt and knowledge base live in `src/config/systemPrompt.ts
 
 ### Knowledge base retrieval
 
-Up to three entries are selected per question and pasted into the prompt (at most 2400 characters, best match first). Matching is keyword-based: Polish and English words are reduced to a common form (Polish prefix stemming plus synonym groups in `src/services/retriever.helpers.ts`), words found in many entries count less, numbers and times such as `18:00` are matched, and the entry language follows the question (diacritics, Polish words, or which language's entries match better). A short follow-up question also uses the previous question. Tips for writing a knowledge base:
+Up to three entries are selected per question and pasted into the prompt (at most 2400 characters, best match first). Matching is keyword-based: Polish and English words are reduced to a common form (Polish prefix stemming plus synonym groups in `src/services/retriever.helpers.ts`), and words found in many entries count less. More rules:
+
+- **Language:** Polish diacritics, common Polish words and listed Polish word forms select the Polish entries. Otherwise common English words (such as "are" or "you") or a time with AM or PM select the English ones. Without such a signal, the language whose entries match clearly better is used, then automatic detection. Words used in both languages, such as "Visa", are not a signal.
+- **Times:** Times with a colon or with AM or PM match in any notation: `9 AM`, `9:00 AM` and `09:00` are the same time, and so are `6 p.m.` and `18:00`.
+- **Typos:** A word with one wrong, missing or extra letter still matches when both words have at least six letters (without an English plural ending). It counts half as much as an exact match in the ranking.
+- **Follow-ups:** A message with at most two informative words also uses the previous question, at half weight. A longer message never does, so it returns nothing when it matches nothing.
+
+Tips for writing a knowledge base:
 
 - Keep each entry about one topic, and keep entries short; split long ones.
-- Put the words visitors use in `keywords` and in the `title`, in both languages. Keep prices, durations and contact details identical in paired entries (`tests/config/knowledgeBase.test.ts` checks the default content).
-- Add domain synonyms for your own vocabulary to `POLISH_TERM_GROUPS` / `ENGLISH_TERM_GROUPS`, and words that appear in nearly every entry to `GENERIC_TOKENS`.
+- Name the topic in the `title` or in `keywords`, using the words visitors use, in both languages. A word that occurs only once, in an entry's content, does not select the entry. For example, an entry titled "Cash and cards" does not answer "How can I pay?" until you add the keyword "payment". Keep prices, durations and contact details identical in paired entries (`tests/config/knowledgeBase.test.ts` checks the default content).
+- Add domain synonyms for your own vocabulary to `POLISH_TERM_GROUPS` / `ENGLISH_TERM_GROUPS`, and words that appear in nearly every entry to `GENERIC_TOKENS`. There, write the name of a Polish group with a `#` prefix: `training` for the English word, `#training` for the Polish group.
+- Unlisted Polish words that share their first five letters are treated as the same word. When that joins unrelated words, such as "gotówka" (cash) and "gotowy" (ready), add a group to `POLISH_TERM_GROUPS` for one of them.
 
 Model status is displayed in the chat interface. The browser console also logs model initialization failures. A percentage is shown only when the runtime reports download progress; other initialization work is presented without an estimated percentage.
 

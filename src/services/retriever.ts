@@ -5,11 +5,15 @@ import winkTokenizer from "wink-tokenizer";
 import {
   normalizeText,
   canonicalizeEnglish,
+  extractTimes,
   GENERIC_TOKENS,
+  hasMeridiemTime,
   POLISH_LANGUAGE_MARKERS,
   POLISH_STOP_WORDS,
   POLISH_TERM_FORMS,
+  stemEnglish,
   stemPolish,
+  ENGLISH_LANGUAGE_MARKERS,
   ENGLISH_STOP_WORDS,
 } from "@/services/retriever.helpers";
 
@@ -38,7 +42,8 @@ export interface ScoringOptions {
   discounted?: ReadonlySet<string>;
 }
 
-// A single weak match (one content word or a fuzzy match) is not enough to pull in a document.
+// A single content word, exact or misspelled, is not enough to pull in a document; a title or
+// keyword match is. Compared with the unweighted score.
 export const MIN_DOCUMENT_SCORE = 2;
 // Documents scoring far below the best match are mostly noise for a small model's context.
 export const MIN_RELATIVE_SCORE = 0.7;
@@ -46,6 +51,10 @@ export const MIN_RELATIVE_SCORE = 0.7;
 export const FOLLOW_UP_MAX_TOKENS = 2;
 // Matches that come only from the previous message count for this fraction.
 const PREVIOUS_MESSAGE_WEIGHT = 0.5;
+// Near matches (one edit apart) count for this fraction in the ranking, so exact words rank first.
+const NEAR_MATCH_WEIGHT = 0.5;
+// Shorter words are too easily one edit away from an unrelated word.
+const MIN_NEAR_MATCH_LENGTH = 6;
 // A word found in every document keeps this fraction of its weight; a word found in one keeps all of it.
 const MIN_FREQUENCY_WEIGHT = 0.25;
 // One language must score this many times higher than the other to be chosen by content alone.
@@ -53,6 +62,10 @@ const LANGUAGE_SCORE_MARGIN = 1.5;
 // Upper bound for the retrieved text, so the prompt keeps room for history and the reply.
 export const MAX_CONTEXT_CHARS = 2400;
 const MAX_DOCUMENTS = 3;
+// Points for a matched word, by the field it is found in.
+const TITLE_POINTS = 3;
+const KEYWORD_POINTS = 2;
+const CONTENT_POINTS = 1;
 
 const tokenIsGeneric = (token: string, lang: string): boolean =>
   GENERIC_TOKENS.has(token) || GENERIC_TOKENS.has(canonicalizeToken(token, lang));
@@ -63,7 +76,10 @@ const truncateAtSentence = (text: string, limit: number): string => {
   const cut = text.slice(0, limit);
   const sentenceEnd = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf(".\n"));
 
-  return sentenceEnd > limit / 2 ? cut.slice(0, sentenceEnd + 1) : `${cut.trimEnd()}…`;
+  // Without a sentence end, one character of the limit is reserved for the ellipsis.
+  return sentenceEnd > limit / 2
+    ? cut.slice(0, sentenceEnd + 1)
+    : `${cut.slice(0, limit - 1).trimEnd()}…`;
 };
 
 const formatContext = (results: SearchResult[]): string => {
@@ -99,7 +115,7 @@ const baseFor = (knowledgeBase: KnowledgeBases, lang: string): KnowledgeBase[] =
 /**
  * Retrieves knowledge-base entries for a message. For a follow-up with little content of its
  * own (for example "And for kids?" or "How much is that?"), the previous user message is
- * added to the query at a reduced weight.
+ * added to the query at a reduced weight. A longer message never uses the previous one.
  */
 export const retrieve = async (
   content: string,
@@ -114,7 +130,7 @@ export const retrieve = async (
 
   const isFollowUp =
     new Set(tokens.map((token) => canonicalizeToken(token, lang))).size <= FOLLOW_UP_MAX_TOKENS;
-  if (previousContent && (results.length === 0 || isFollowUp)) {
+  if (previousContent && isFollowUp) {
     const own = new Set(tokens);
     const previous = tokenize(previousContent, lang, true, false).filter((token) => !own.has(token));
     const index = indexDocuments(base, lang);
@@ -154,16 +170,21 @@ export const scoreDocuments = (
   );
 
   // Words found in many documents say little about which one is relevant, so they count less.
-  const weights = new Map<string, number>();
-  const weightOf = (token: string): number => {
-    let weight = weights.get(token);
+  const frequencyWeights = new Map<string, number>();
+  const frequencyWeightOf = (token: string): number => {
+    let weight = frequencyWeights.get(token);
     if (weight === undefined) {
       const frequency = documentFrequency(documents, token);
       const spread = documents.length > 1 ? Math.max(0, frequency - 1) / (documents.length - 1) : 0;
       weight = 1 - (1 - MIN_FREQUENCY_WEIGHT) * spread;
-      if (discounted.has(token) && !current.has(token)) weight *= PREVIOUS_MESSAGE_WEIGHT;
-      weights.set(token, weight);
+      frequencyWeights.set(token, weight);
     }
+    return weight;
+  };
+  const weightOf: MatchWeight = (queryToken, entryToken) => {
+    let weight = frequencyWeightOf(entryToken);
+    if (queryToken !== entryToken) weight *= NEAR_MATCH_WEIGHT;
+    if (discounted.has(queryToken) && !current.has(queryToken)) weight *= PREVIOUS_MESSAGE_WEIGHT;
     return weight;
   };
 
@@ -178,10 +199,16 @@ export const scoreDocuments = (
     .slice(0, MAX_DOCUMENTS);
 };
 
+/**
+ * Weight of a match between a query word and an entry word, both in canonical form (shared term
+ * or stem). They differ only for a near match.
+ */
+type MatchWeight = (queryToken: string, entryToken: string) => number;
+
 export const scoreDocument = (
   indexed: IndexedDocument,
   tokens: string[],
-  weightOf: (token: string) => number = () => 1
+  weightOf: MatchWeight = () => 1
 ): SearchResult => {
   let score = 0;
   const language = indexed.language ?? "en";
@@ -195,18 +222,25 @@ export const scoreDocument = (
     const titleMatch = indexed.titleTokens.has(token);
     const keywordMatch = indexed.keywordTokens.has(token);
     const contentMatch = indexed.contentTokens.has(token);
-    const weight = weightOf(token);
 
-    if (titleMatch) score += 3 * weight;
-    if (keywordMatch) score += 2 * weight;
-    // Numbers and times (prices, hours, ages) are specific enough to count like a keyword.
-    if (contentMatch) score += (/\d/.test(token) ? 2 : 1) * weight;
+    if (titleMatch || keywordMatch || contentMatch) {
+      const weight = weightOf(token, token);
 
-    if (!titleMatch && !keywordMatch && !contentMatch) {
-      if (hasNearToken(indexed.rawTitleTokens, rawToken)) score += 1;
-      if (hasNearToken(indexed.rawKeywordTokens, rawToken)) score += 0.75;
-      if (hasNearToken(indexed.rawContentTokens, rawToken)) score += 0.5;
+      if (titleMatch) score += TITLE_POINTS * weight;
+      if (keywordMatch) score += KEYWORD_POINTS * weight;
+      // Numbers and times (prices, hours, ages) are specific enough to count like a keyword.
+      if (contentMatch) score += (/\d/.test(token) ? KEYWORD_POINTS : CONTENT_POINTS) * weight;
+      continue;
     }
+
+    const nearScore = (candidates: Set<string> | undefined, points: number): number => {
+      const near = findNearToken(candidates, rawToken, language);
+      return near === undefined ? 0 : points * weightOf(token, canonicalizeToken(near, language));
+    };
+    score += nearScore(indexed.rawTitleTokens, TITLE_POINTS);
+    score += nearScore(indexed.rawKeywordTokens, KEYWORD_POINTS);
+    // A nearly equal number is a different number, so it gets no extra points here.
+    score += nearScore(indexed.rawContentTokens, CONTENT_POINTS);
   }
 
   return { document: indexed.document, score };
@@ -248,19 +282,30 @@ const languageFromPage = (): string => {
   return pageLanguage.toLowerCase().startsWith("pl") ? "pl" : "en";
 };
 
-const hasPolishWords = (content: string): boolean =>
-  tokenizer
-    .tokenize(normalizeText(content))
-    .some(
-      (token: winkTokenizer.Token) =>
-        token.tag === "word" &&
-        (POLISH_LANGUAGE_MARKERS.has(token.value) || POLISH_TERM_FORMS.has(token.value))
-    );
+/** The language a message clearly signals, Polish first, or undefined when it signals neither. */
+const languageSignal = (content: string): "pl" | "en" | undefined => {
+  if (POLISH_DIACRITICS.test(content)) return "pl";
+
+  const text = normalizeText(content);
+  const words = tokenizer
+    .tokenize(text)
+    .filter((token: winkTokenizer.Token) => token.tag === "word")
+    .map((token: winkTokenizer.Token) => token.value);
+
+  if (words.some((word) => POLISH_LANGUAGE_MARKERS.has(word) || POLISH_TERM_FORMS.has(word))) {
+    return "pl";
+  }
+  if (words.some((word) => ENGLISH_LANGUAGE_MARKERS.has(word)) || hasMeridiemTime(text)) {
+    return "en";
+  }
+  return undefined;
+};
 
 export const detectLanguage = (content: string): string => {
   if (!content.trim()) return "en";
-  if (POLISH_DIACRITICS.test(content)) return "pl";
-  if (hasPolishWords(content)) return "pl";
+
+  const signal = languageSignal(content);
+  if (signal) return signal;
 
   // Restrict detection to the supported languages; very short queries are too ambiguous to trust.
   const [best] = detectAll(content, { only: SUPPORTED_LANGUAGES });
@@ -275,10 +320,10 @@ const topScore = (content: string, knowledgeBase: KnowledgeBases, lang: string):
 };
 
 /**
- * Picks the knowledge-base language for a message. Clear Polish signals win; otherwise the
- * language whose entries match the message vocabulary clearly better wins, so short Polish
- * questions without diacritics still reach the Polish entries. Only then does text-based
- * language detection decide.
+ * Picks the knowledge-base language for a message. Clear Polish signals win, then clear English
+ * ones; otherwise the language whose entries match the message vocabulary clearly better wins,
+ * so short Polish questions without diacritics still reach the Polish entries. Only then does
+ * text-based language detection decide.
  */
 const resolveLanguage = (
   content: string,
@@ -286,7 +331,9 @@ const resolveLanguage = (
   previousContent?: string
 ): string => {
   if (!knowledgeBase.pl) return "en";
-  if (POLISH_DIACRITICS.test(content) || hasPolishWords(content)) return "pl";
+
+  const signal = languageSignal(content);
+  if (signal) return signal;
 
   const english = topScore(content, knowledgeBase, "en");
   const polish = topScore(content, knowledgeBase, "pl");
@@ -298,6 +345,12 @@ const resolveLanguage = (
 
 const TOKEN_TAGS = new Set(["word", "number", "time"]);
 
+/** Turns "what time" and "o/od/do której" into one word, so "time" does not match by itself. */
+const joinTimeQuestions = (text: string, lang: string): string =>
+  lang === "pl"
+    ? text.replace(/\b(?:o|od|do)\s+ktorej\b/g, "kiedy")
+    : text.replace(/\bwhat\s+time\b/g, "when");
+
 const tokenize = (
   content: string,
   lang: string,
@@ -306,12 +359,15 @@ const tokenize = (
 ): string[] => {
   const stopWords = lang === "pl" ? POLISH_STOP_WORDS : ENGLISH_STOP_WORDS;
 
-  const tokens = tokenizer
-    .tokenize(normalizeText(content))
+  // Times are read first, so that "9 AM" and "9:00" become the same token.
+  const { text, times } = extractTimes(joinTimeQuestions(normalizeText(content), lang));
+  const words = tokenizer
+    .tokenize(text)
     .filter((token) => TOKEN_TAGS.has(token.tag))
     .map((token: winkTokenizer.Token) => normalizeText(token.value))
     .filter((token) => !removeStopWords || !stopWords.has(token))
     .filter((token) => !tokenIsGeneric(token, lang));
+  const tokens = [...words, ...times];
 
   return canonicalize ? tokens.map((token) => canonicalizeToken(token, lang)) : tokens;
 };
@@ -319,16 +375,23 @@ const tokenize = (
 const canonicalizeToken = (token: string, lang: string): string =>
   lang === "pl" ? stemPolish(token) : canonicalizeEnglish(token);
 
-const hasNearToken = (candidates: Set<string> | undefined, query: string): boolean => {
-  if (!candidates || query.length < 6) return false;
+/**
+ * The raw entry word exactly one edit away from the query word, if any. English words are compared
+ * without their plural ending, so "apointment" is near "appointments".
+ */
+const findNearToken = (
+  candidates: Set<string> | undefined,
+  query: string,
+  lang: string
+): string | undefined => {
+  const fold = (word: string): string => (lang === "pl" ? word : stemEnglish(word));
+  const word = fold(query);
+  if (!candidates || word.length < MIN_NEAR_MATCH_LENGTH) return undefined;
 
-  for (const candidate of candidates) {
-    if (candidate.length >= 6 && levenshteinWithinOne(query, candidate)) {
-      return true;
-    }
-  }
-
-  return false;
+  return [...candidates].find((candidate) => {
+    const folded = fold(candidate);
+    return folded.length >= MIN_NEAR_MATCH_LENGTH && levenshteinWithinOne(word, folded);
+  });
 };
 
 const levenshteinWithinOne = (left: string, right: string): boolean => {

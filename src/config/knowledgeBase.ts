@@ -28,7 +28,6 @@ export const KNOWLEDGE_BASE_PL: KnowledgeBase[] = [
       "cena",
       "cennik",
       "koszt",
-      "ile",
       "zapłata",
       "przegląd",
       "serwis",
@@ -85,7 +84,6 @@ export const KNOWLEDGE_BASE_PL: KnowledgeBase[] = [
     keywords: [
       "czas",
       "termin",
-      "ile",
       "trwa",
       "gotowy",
       "odbiór",
