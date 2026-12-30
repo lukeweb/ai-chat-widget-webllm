@@ -1,17 +1,24 @@
-import { parsePositiveInteger } from "@/config/parsePositiveInteger";
-import { parseCustomElementName, parseNonEmptyString } from "@/config/parseString";
+// Relative imports with the .ts extension, not "@/": vite.config.ts imports this module through
+// checkSettings.ts, and the bundle of the Vite config has no "@" alias.
+import { parsePositiveInteger } from "./parsePositiveInteger.ts";
+import { parseCustomElementName, parseNonEmptyString } from "./parseString.ts";
 
-export interface RawAppEnv {
-  readonly VITE_MODEL_ID?: string;
-  readonly VITE_MAX_HISTORY_MESSAGES?: string;
-  readonly VITE_TEASER_DELAY_MS?: string;
-  readonly VITE_TEASER_VISIBLE_MS?: string;
-  readonly VITE_WIDGET_TAG_NAME?: string;
-  readonly VITE_MAX_OUTPUT_TOKENS?: string;
-  readonly VITE_MAX_INPUT_CHARS?: string;
-  readonly VITE_MAX_HISTORY_CHARS?: string;
-  readonly VITE_MODEL_SIZE_HINT?: string;
-}
+// The names of all settings. env.d.ts and the settings check read this list.
+export const SETTING_NAMES = [
+  "VITE_MODEL_ID",
+  "VITE_MAX_HISTORY_MESSAGES",
+  "VITE_TEASER_DELAY_MS",
+  "VITE_TEASER_VISIBLE_MS",
+  "VITE_WIDGET_TAG_NAME",
+  "VITE_MAX_OUTPUT_TOKENS",
+  "VITE_MAX_INPUT_CHARS",
+  "VITE_MAX_HISTORY_CHARS",
+  "VITE_MODEL_SIZE_HINT",
+] as const;
+
+export type SettingName = (typeof SETTING_NAMES)[number];
+
+export type RawAppEnv = { readonly [Name in SettingName]?: string };
 
 export interface AppConfig {
   MODEL_ID: string;
