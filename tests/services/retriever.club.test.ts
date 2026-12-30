@@ -240,6 +240,26 @@ describe("context size", () => {
     expect(result).not.toContain("Drugi opis grafiku");
   });
 
+  it("ends a cut entry at a full stop when there is one", async () => {
+    const base: KnowledgeBase[] = [
+      { title: "Schedule", content: "One sentence here. ".repeat(200), keywords: [] },
+    ];
+
+    const result = await retrieve("schedule", undefined, { en: base });
+
+    expect(result.endsWith("One sentence here.")).toBe(true);
+    expect(result.length).toBeLessThanOrEqual(2400);
+  });
+
+  it("cuts an entry without full stops to exactly the limit, including the ellipsis", async () => {
+    const base: KnowledgeBase[] = [{ title: "Schedule", content: "x".repeat(3000), keywords: [] }];
+
+    const result = await retrieve("schedule", undefined, { en: base });
+
+    expect(result).toHaveLength(2400);
+    expect(result.endsWith("x…")).toBe(true);
+  });
+
   it("keeps whole entries when they fit", async () => {
     const result = await retrieve("Ile kosztuje trening grupowy?", undefined, KB);
 

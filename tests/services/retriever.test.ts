@@ -5,7 +5,19 @@ import {
   KNOWLEDGE_BASE_PL,
   type KnowledgeBase,
 } from "../../src/config/knowledgeBase";
-import { GENERIC_TOKENS, stemEnglish, stemPolish } from "../../src/services/retriever.helpers";
+import {
+  canonicalizeEnglish,
+  ENGLISH_LANGUAGE_MARKERS,
+  ENGLISH_STOP_WORDS,
+  ENGLISH_TERM_GROUPS,
+  extractTimes,
+  GENERIC_TOKENS,
+  hasMeridiemTime,
+  POLISH_LANGUAGE_MARKERS,
+  POLISH_TERM_FORMS,
+  stemEnglish,
+  stemPolish,
+} from "../../src/services/retriever.helpers";
 import {
   detectLanguage,
   retrieve,
@@ -127,7 +139,142 @@ describe("scoreDocuments", () => {
   });
 });
 
+describe("near matches", () => {
+  // Like the real index: shared terms or stems for exact matches, raw words for near ones.
+  const indexWithRawWords = (document: KnowledgeBase, language: "en" | "pl" = "en") => {
+    const raw = (value: string): string[] => normalize(value).match(/[a-z0-9]+/g) ?? [];
+    const canonicalize = language === "pl" ? stemPolish : canonicalizeEnglish;
+    const [title, keywords, content] = [
+      raw(document.title),
+      document.keywords.flatMap(raw),
+      raw(document.content),
+    ];
+
+    return {
+      document,
+      language,
+      titleTokens: new Set(title.map(canonicalize)),
+      keywordTokens: new Set(keywords.map(canonicalize)),
+      contentTokens: new Set(content.map(canonicalize)),
+      rawTitleTokens: new Set(title),
+      rawKeywordTokens: new Set(keywords),
+      rawContentTokens: new Set(content),
+    };
+  };
+
+  it("gives a near match the same unweighted points as an exact one", () => {
+    const indexed = indexWithRawWords(
+      makeDocument("Warranty", "Warranty for repairs", ["warranty"])
+    );
+
+    expect(scoreDocument(indexed, ["waranty"]).score).toBe(6);
+    expect(scoreDocument(indexed, ["warranty"]).score).toBe(6);
+  });
+
+  it("ranks an exact match above a near match in the same field", () => {
+    const near = indexWithRawWords(makeDocument("Warrant", "Other"));
+    const exact = indexWithRawWords(makeDocument("Warranty", "Other"));
+
+    const [best] = scoreDocuments([near, exact], ["warranty"]);
+
+    expect(best).toEqual({ document: exact.document, score: 3 });
+  });
+
+  it("selects an entry by a near keyword alone, at half weight", () => {
+    const indexed = indexWithRawWords(makeDocument("Other", "Other", ["warranty"]));
+
+    expect(scoreDocuments([indexed], ["waranty"])).toEqual([
+      { document: indexed.document, score: 1 },
+    ]);
+  });
+
+  it("does not select an entry by a near match only in its content", () => {
+    const indexed = indexWithRawWords(makeDocument("Other", "Covered by a warranty"));
+
+    expect(scoreDocuments([indexed], ["waranty"])).toEqual([]);
+  });
+
+  it("does not treat a nearly equal number in the content as a match on its own", () => {
+    const indexed = indexWithRawWords(makeDocument("Other", "Reference 123456"));
+
+    expect(scoreDocuments([indexed], ["123457"])).toEqual([]);
+    expect(scoreDocuments([indexed], ["123456"])).toHaveLength(1);
+  });
+
+  it("requires six letters after folding the plural", () => {
+    const short = indexWithRawWords(makeDocument("Brakes", "Other"));
+    const long = indexWithRawWords(makeDocument("Saddles", "Other"));
+
+    expect(scoreDocument(short, ["brakas"]).score).toBe(0);
+    expect(scoreDocument(long, ["sadle"]).score).toBe(0);
+    expect(scoreDocument(long, ["saddel"]).score).toBe(0); // two edits
+    expect(scoreDocument(long, ["seddles"]).score).toBe(3);
+  });
+
+  // Two of the three entries hold the common word, so its weight is 0.625 before halving.
+  it.each([
+    ["an English word", "en", ["Service", "Service plan", "Puncture"], "servise", "punctura"],
+    [
+      "a Polish word in another inflection",
+      "pl",
+      ["Przegląd", "Przeglądy", "Gwarancja"],
+      "pszeglad", // a typo after the fifth letter would still be an exact match
+      "gwrancja",
+    ],
+    ["an English synonym", "en", ["Appointment", "Booking", "Warranty"], "apointment", "waranty"],
+  ] as const)(
+    "weighs a typo of a common word less than a typo of a rare one: %s",
+    (_name, language, titles, commonTypo, rareTypo) => {
+      const documents = titles.map((title) =>
+        indexWithRawWords(makeDocument(title, "Other"), language)
+      );
+
+      expect(scoreDocuments(documents, [commonTypo])[0]?.score).toBeCloseTo(0.9375);
+      expect(scoreDocuments(documents, [rareTypo])[0]?.score).toBeCloseTo(1.5);
+    }
+  );
+
+  it("discounts a near match that comes from the previous message", () => {
+    const indexed = indexWithRawWords(makeDocument("Warranty", "Other"));
+
+    expect(
+      scoreDocuments([indexed], ["waranty"], { discounted: new Set(["waranty"]) })[0]?.score
+    ).toBe(0.75);
+  });
+});
+
 describe("retrieve", () => {
+  it.each([
+    ["open", "Opening Hours"],
+    ["cancel", "Appointment Cancellation"],
+  ])("returns the English entry for the single word %s", async (word, title) => {
+    expect((await retrieve(word)).split("\n")[0]).toBe(title);
+  });
+
+  it("does not match an unlisted verb form", async () => {
+    const base = { en: [makeDocument("Brake adjustment", "Done on site.")] };
+
+    expect(await retrieve("Can you adjust it?", undefined, base)).toBe("");
+  });
+
+  it.each(["9 AM", "09:00", "9:00 a.m.", "6 p.m.", "18:00"])(
+    "matches the time %s in an entry written with AM and PM",
+    async (time) => {
+      const base = { en: [makeDocument("Weekdays", "9:00 AM–6:00 PM.")] };
+
+      expect(await retrieve(time, undefined, base)).toBe("Weekdays\n9:00 AM–6:00 PM.");
+    }
+  );
+
+  it.each(["9 PM", "6:00", "25:00", "15 PM"])(
+    "does not match %s in an entry with other times",
+    async (time) => {
+      const base = { en: [makeDocument("Weekdays", "9:00 AM–6:00 PM.")] };
+
+      expect(await retrieve(time, undefined, base)).toBe("");
+    }
+  );
+
   it("retrieves relevant English knowledge-base entries", async () => {
     const result = await retrieve("What are your opening hours?");
 
@@ -173,10 +320,11 @@ describe("retrieve", () => {
     expect(payments).toContain("Płatności\n");
   });
 
-  it("tolerates a one-character spelling mistake in a relevant term", async () => {
-    const result = await retrieve("Jakie są godziny otwarciaa warsztatu?");
-
-    expect(result).toContain("Godziny otwarcia\n");
+  it.each([
+    ["Do you offer a waranty?", "Warranty"],
+    ["Jaka jest gwarncja?", "Gwarancja"],
+  ])("tolerates a typo in the only informative word: %s", async (question, title) => {
+    expect((await retrieve(question)).split("\n")[0]).toBe(title);
   });
 
   it("does not return knowledge for an unrelated Polish query", async () => {
@@ -203,6 +351,13 @@ describe("retrieve follow-ups", () => {
     expect(result).toContain("Opening Hours");
   });
 
+  it("uses the previous message for up to two unmatched informative words, not for three", async () => {
+    const previous = "What are your opening hours?";
+
+    expect(await retrieve("helmets gloves", previous)).toContain("Opening Hours\n");
+    expect(await retrieve("helmets gloves saddles", previous)).toBe("");
+  });
+
   it("does not use the previous message when the question already matches", async () => {
     const result = await retrieve("Do you accept cash?", "What are your opening hours?");
 
@@ -225,13 +380,53 @@ describe("detectLanguage", () => {
     expect(detectLanguage("ile kosztuje regulacja hamulców")).toBe("pl");
   });
 
-  it("falls back to the page language for undetectable input", () => {
+  const setPageLanguage = (lang: string) =>
     Object.defineProperty(globalThis, "document", {
-      value: { documentElement: { lang: "pl-PL" } },
+      value: { documentElement: { lang } },
       configurable: true,
     });
 
+  it("falls back to the page language for undetectable input", () => {
+    setPageLanguage("pl-PL");
+
     expect(detectLanguage("hi")).toBe("pl");
+  });
+
+  it.each(["your kaski", "9 AM", "6 p.m."])(
+    "selects English for the signal in %j on a Polish page",
+    (message) => {
+      setPageLanguage("pl");
+
+      expect(detectLanguage(message)).toBe("en");
+    }
+  );
+
+  it.each(["Can I pay gotówką?", "what about gdzie", "czynne 9 AM"])(
+    "selects Polish when both signals are present: %s",
+    (message) => {
+      expect(detectLanguage(message)).toBe("pl");
+    }
+  );
+
+  it.each(["Can I rent a kart?", "Do you accept Visa?", "kart", "visa"])(
+    "does not take a word used in both languages for Polish: %s",
+    (message) => {
+      setPageLanguage("en");
+
+      expect(detectLanguage(message)).toBe("en");
+    }
+  );
+
+  it("has no Polish signal that is also an English word it knows", () => {
+    const english = new Set([
+      ...ENGLISH_STOP_WORDS,
+      ...ENGLISH_LANGUAGE_MARKERS,
+      ...Object.keys(ENGLISH_TERM_GROUPS),
+      ...Object.values(ENGLISH_TERM_GROUPS).flat(),
+    ]);
+    const polish = [...POLISH_LANGUAGE_MARKERS, ...POLISH_TERM_FORMS];
+
+    expect(polish.filter((word) => english.has(word))).toEqual([]);
   });
 
   it("defaults to English without a page language", () => {
@@ -261,6 +456,69 @@ describe("English plural handling", () => {
   });
 });
 
+describe("canonicalizeEnglish", () => {
+  it.each([
+    ["hours", "hour"],
+    ["closing", "hour"],
+    ["park", "parking"],
+    ["cancellation", "cancel"],
+    ["paid", "payment"],
+    ["mastercard", "card"],
+    ["cards", "card"],
+    ["appointments", "booking"],
+  ])("maps %s to the shared term %s", (word, term) => {
+    expect(canonicalizeEnglish(word)).toBe(term);
+  });
+});
+
+describe("extractTimes", () => {
+  it.each([
+    ["9 am", ["9:00"]],
+    ["9:00 am", ["9:00"]],
+    ["9:00 a.m.", ["9:00"]],
+    ["09:00", ["9:00"]],
+    ["6 p.m.", ["18:00"]],
+    ["6:30pm", ["18:30"]],
+    ["18:00", ["18:00"]],
+    ["12 am", ["0:00"]],
+    ["12 pm", ["12:00"]],
+    ["9:00–18:00", ["9:00", "18:00"]],
+    ["9:00,14:00", ["9:00", "14:00"]],
+    ["23:59", ["23:59"]],
+  ])("reads %s and takes it out of the text", (text, times) => {
+    const result = extractTimes(text);
+
+    expect(result.times).toEqual(times);
+    expect(result.text).not.toMatch(/\d/);
+  });
+
+  it.each(["25:00", "24:00", "9:60", "15 pm", "0 am", "119 usd", "12 amp", "3.5 pm", "1,200"])(
+    "leaves %s in the text",
+    (text) => {
+      expect(extractTimes(text)).toEqual({ text, times: [] });
+    }
+  );
+
+  it("keeps the words around a time apart", () => {
+    const { text, times } = extractTimes("open at 9 am on monday");
+
+    expect(text.split(/\s+/)).toEqual(["open", "at", "on", "monday"]);
+    expect(times).toEqual(["9:00"]);
+  });
+});
+
+describe("hasMeridiemTime", () => {
+  it.each([
+    ["9 am", true],
+    ["from 9:00 to 6 p.m.", true],
+    ["18:00", false],
+    ["15 pm", false],
+    ["12 amp", false],
+  ])("returns the right answer for %s", (text, expected) => {
+    expect(hasMeridiemTime(text)).toBe(expected);
+  });
+});
+
 describe("stemPolish", () => {
   it.each([
     ["zajecia", "zajec"],
@@ -277,22 +535,33 @@ describe("stemPolish", () => {
   });
 
   it.each([
-    ["godziny", "hour"],
-    ["cennik", "price"],
-    ["kosztuje", "price"],
-    ["treningow", "training"],
-    ["grupowych", "group"],
-    ["indywidualny", "personal"],
-    ["personalne", "personal"],
-    ["pakiety", "package"],
-    ["karnetow", "package"],
-    ["dzieci", "kid"],
-    ["dziecka", "kid"],
-    ["probny", "trial"],
-    ["grafik", "schedule"],
-    ["kosztorys", "estimate"],
+    ["godziny", "#hour"],
+    ["otwieracie", "#hour"],
+    ["zamykacie", "#hour"],
+    ["zaparkowac", "#parking"],
+    ["umowic", "#booking"],
+    ["kart", "#card"],
+    ["visa", "#card"],
+    ["cennik", "#price"],
+    ["kosztuje", "#price"],
+    ["treningow", "#training"],
+    ["grupowych", "#group"],
+    ["indywidualny", "#personal"],
+    ["personalne", "#personal"],
+    ["pakiety", "#package"],
+    ["karnetow", "#package"],
+    ["dzieci", "#kid"],
+    ["dziecka", "#kid"],
+    ["probny", "#trial"],
+    ["grafik", "#schedule"],
+    ["kosztorys", "#estimate"],
   ])("maps the domain form %s to the canonical term %s", (word, canonical) => {
     expect(stemPolish(word)).toBe(canonical);
+  });
+
+  it("tells cash from ready", () => {
+    expect(stemPolish("gotowke")).toBe("#cash");
+    expect(stemPolish("gotowy")).toBe("gotow");
   });
 
   it("joins short stems that differ only by an ending", () => {
@@ -342,6 +611,7 @@ describe("query tokenization", () => {
     const document = makeDocument("Training", "Training info", ["training"]);
 
     expect(GENERIC_TOKENS.has("training")).toBe(true);
+    expect(GENERIC_TOKENS.has("#training")).toBe(true);
     expect(scoreDocument(makeIndexedDocument(document), ["training"]).score).toBe(0);
   });
 });

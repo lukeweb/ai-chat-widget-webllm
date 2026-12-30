@@ -16,8 +16,26 @@ export const POLISH_TERM_GROUPS: Record<string, string[]> = {
     "godziną",
     "godzinny",
     "godzinnych",
-  ],
-  open: [
+    "godzinie",
+    "otwarciu",
+    "otwiera",
+    "otwieracie",
+    "otwieramy",
+    "otwierają",
+    "otwierać",
+    "otworzyć",
+    "zamyka",
+    "zamykacie",
+    "zamykamy",
+    "zamykają",
+    "zamykać",
+    "zamknąć",
+    "zamknięty",
+    "zamknięta",
+    "zamknięte",
+    "zamknięcie",
+    "zamknięcia",
+    "pracujecie",
     "otwarty",
     "otwarta",
     "otwarte",
@@ -32,6 +50,7 @@ export const POLISH_TERM_GROUPS: Record<string, string[]> = {
     "działają",
     "funkcjonuje",
   ],
+  parking: ["parking", "parkingu", "parkingi", "parkować", "zaparkować", "parkowanie"],
   price: [
     "cena",
     "ceny",
@@ -53,8 +72,33 @@ export const POLISH_TERM_GROUPS: Record<string, string[]> = {
     "opłat",
   ],
   estimate: ["kosztorys", "kosztorysu", "kosztorysie", "wycena", "wyceny", "wycenę"],
+  cash: ["gotówka", "gotówki", "gotówkę", "gotówką", "gotówce"],
   payment: ["płatność", "płatności", "płatnością", "płacić", "zapłacić", "zapłata", "zapłaty"],
   cancel: ["anulować", "anulowanie", "anulowania", "anulacja", "odwołać", "odwołanie"],
+  booking: [
+    "rezerwacja",
+    "rezerwacji",
+    "rezerwację",
+    "rezerwacje",
+    "rezerwacją",
+    "rezerwować",
+    "zarezerwować",
+    "umówić",
+    "umawiać",
+  ],
+  card: [
+    "karta",
+    "karty",
+    "kartę",
+    "kartą",
+    "karcie",
+    "kart",
+    "kartami",
+    "kartach",
+    "visa",
+    "visę",
+    "mastercard",
+  ],
   training: [
     "trening",
     "treningu",
@@ -144,6 +188,19 @@ export const POLISH_TERM_GROUPS: Record<string, string[]> = {
 };
 
 export const ENGLISH_TERM_GROUPS: Record<string, string[]> = {
+  hour: ["hours", "open", "opens", "opened", "opening", "close", "closes", "closed", "closing"],
+  parking: ["park", "parks", "parked"],
+  cancel: [
+    "cancels",
+    "cancelled",
+    "canceled",
+    "cancelling",
+    "canceling",
+    "cancellation",
+    "cancellations",
+  ],
+  payment: ["pay", "pays", "paid", "paying", "payments"],
+  card: ["visa", "mastercard"],
   price: [
     "prices",
     "pricing",
@@ -166,6 +223,8 @@ export const ENGLISH_TERM_GROUPS: Record<string, string[]> = {
     "reserved",
     "reservation",
     "reservations",
+    "appointment",
+    "appointments",
   ],
   kid: ["kids", "child", "children", "childrens", "junior", "juniors"],
   package: ["packages", "bundle", "bundles"],
@@ -173,21 +232,27 @@ export const ENGLISH_TERM_GROUPS: Record<string, string[]> = {
   location: ["where", "located", "location", "locations", "address", "addresses", "directions"],
 };
 
-// Characteristic Polish word forms (not the canonical names, which are English).
+// Polish forms that are also English words: they stay in their groups and match inside Polish
+// entries, but must not make a message Polish ("Do you accept Visa?").
+const POLISH_FORMS_ALSO_ENGLISH = new Set(["parking", "visa", "vise", "kart", "mastercard"]);
+
+// Characteristic Polish word forms (not the internal group names), used as a language signal.
 export const POLISH_TERM_FORMS = new Set(
-  Object.values(POLISH_TERM_GROUPS).flatMap((forms) => forms.map(normalizeText))
+  Object.values(POLISH_TERM_GROUPS)
+    .flatMap((forms) => forms.map(normalizeText))
+    .filter((form) => !POLISH_FORMS_ALSO_ENGLISH.has(form))
 );
 
-// Canonical names map onto themselves so that canonicalization is idempotent.
-export const POLISH_CANONICAL_TERMS = new Map<string, string>([
-  ...Object.keys(POLISH_TERM_GROUPS).map((canonical) => [canonical, canonical] as const),
-  ...Object.entries(POLISH_TERM_GROUPS).flatMap(([canonical, forms]) =>
-    forms.map((form) => [normalizeText(form), canonical] as const)
-  ),
-]);
+// Internal names start with "#", which no visitor word can contain: the tokenizer output is
+// limited to words, numbers and times. So an English word such as "open" never equals one.
+export const POLISH_CANONICAL_TERMS = new Map<string, string>(
+  Object.entries(POLISH_TERM_GROUPS).flatMap(([name, forms]) =>
+    forms.map((form) => [normalizeText(form), `#${name}`] as const)
+  )
+);
 
 // Words that appear in almost every document of the domain and carry no ranking signal.
-export const GENERIC_TOKENS = new Set(["training"]);
+export const GENERIC_TOKENS = new Set(["training", "#training"]);
 
 export const POLISH_STOP_WORDS = new Set([
   "a",
@@ -251,6 +316,14 @@ export const POLISH_STOP_WORDS = new Set([
   "potrzebuje",
   "wiedziec",
   "podaj",
+  "ktorej",
+  "mozesz",
+  "mozecie",
+  "powiedz",
+  "powiedziec",
+  "cos",
+  "wiecej",
+  "tym",
 ]);
 
 // Polish stop words that are not also common English words, so they reliably signal Polish.
@@ -275,6 +348,44 @@ export const POLISH_LANGUAGE_MARKERS = new Set([
   "prosze",
   "czesc",
   "witam",
+  "ktorej",
+]);
+
+// English function words that are not also Polish words ("a", "i", "do", "to", "on", "my", "by",
+// "as", "we" and "was" are left out), so they reliably signal English.
+export const ENGLISH_LANGUAGE_MARKERS = new Set([
+  "are",
+  "you",
+  "your",
+  "can",
+  "could",
+  "what",
+  "which",
+  "when",
+  "where",
+  "how",
+  "the",
+  "is",
+  "of",
+  "and",
+  "does",
+  "did",
+  "there",
+  "have",
+  "has",
+  "will",
+  "would",
+  "please",
+  "tell",
+  "about",
+  "this",
+  "that",
+  "our",
+  "with",
+  "for",
+  "from",
+  "if",
+  "or",
 ]);
 
 export const ENGLISH_STOP_WORDS = new Set([
@@ -327,6 +438,10 @@ export const ENGLISH_STOP_WORDS = new Set([
   "am",
   "was",
   "were",
+  "more",
+  "explain",
+  "detail",
+  "details",
 ]);
 
 /** Minimal English plural folding so that "brakes" matches "brake" and "days" matches "day". */
@@ -371,3 +486,53 @@ export const stemPolish = (token: string): string => {
 
   return stem.length >= MIN_POLISH_STEM_LENGTH ? stem : prefix;
 };
+
+// "9:00", "09:00", "9 am", "9:00 a.m.", "6 p.m." in normalized text. Whether a match is a real
+// time of day is decided in `parseTime`. The leading group keeps the end of a decimal ("3.5 pm")
+// out, but accepts a list without spaces ("9:00,14:00").
+const TIME_PATTERN = /(^|[^\d:.,]|[.,](?=\d{1,2}:))(\d{1,2})(?::(\d{2}))?(?!\d)(?:\s?([ap])\.?m\b\.?)?/g;
+
+/** 24-hour form without a leading zero ("9:00", "18:00"), or undefined when it is not a time. */
+const parseTime = (
+  hourText: string,
+  minuteText: string | undefined,
+  meridiem: string | undefined
+): string | undefined => {
+  if (minuteText === undefined && meridiem === undefined) return undefined;
+
+  let hour = Number(hourText);
+  const minute = Number(minuteText ?? "0");
+  if (minute > 59) return undefined;
+
+  if (meridiem) {
+    if (hour < 1 || hour > 12) return undefined;
+    hour = (hour % 12) + (meridiem === "p" ? 12 : 0);
+  } else if (hour > 23) {
+    return undefined;
+  }
+
+  return `${hour}:${String(minute).padStart(2, "0")}`;
+};
+
+/** Takes the times out of normalized text; invalid ones such as "25:00" stay in the text. */
+export const extractTimes = (text: string): { text: string; times: string[] } => {
+  const times: string[] = [];
+  const rest = text.replace(
+    TIME_PATTERN,
+    (match, prefix: string, hour: string, minute?: string, meridiem?: string) => {
+      const time = parseTime(hour, minute, meridiem);
+      if (time === undefined) return match;
+      times.push(time);
+      return `${prefix} `;
+    }
+  );
+
+  return { text: rest, times };
+};
+
+/** True when normalized text has a valid time written with AM or PM, a sign of English. */
+export const hasMeridiemTime = (text: string): boolean =>
+  [...text.matchAll(TIME_PATTERN)].some(
+    ([, , hour, minute, meridiem]) =>
+      meridiem !== undefined && parseTime(hour as string, minute, meridiem) !== undefined
+  );
