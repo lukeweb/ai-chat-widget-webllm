@@ -33,4 +33,16 @@ describe("readEmbedAttributes", () => {
 
     expect(readEmbedAttributes(document)).toEqual({});
   });
+
+  it("returns the nonce property of the marked script when present", () => {
+    document.body.innerHTML = '<script data-ai-chat-widget nonce="host-nonce"></script>';
+
+    expect(readEmbedAttributes(document)).toEqual({ nonce: "host-nonce" });
+  });
+
+  it("omits nonce when the marked script has none", () => {
+    document.body.innerHTML = '<script data-ai-chat-widget></script>';
+
+    expect(readEmbedAttributes(document)).toEqual({});
+  });
 });

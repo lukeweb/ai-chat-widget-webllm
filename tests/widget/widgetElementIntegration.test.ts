@@ -58,4 +58,17 @@ describe("widget element with the real Vue custom element", () => {
 
     expect(loadContent).toHaveBeenCalledWith("/kb.json");
   });
+
+  it("applies the definition nonce to the style in its shadow root", async () => {
+    const NoncedWidget = defineCustomElement(ChatWidget, {
+      styles: [":host { display: block; }"],
+      nonce: "host-nonce",
+    });
+    customElements.define("integration-nonced-chat-widget", NoncedWidget);
+    const element = document.createElement("integration-nonced-chat-widget");
+    document.body.appendChild(element);
+    await settle();
+
+    expect(element.shadowRoot?.querySelector("style")?.nonce).toBe("host-nonce");
+  });
 });

@@ -1,13 +1,38 @@
 <!DOCTYPE html>
-<html lang="">
+<html lang="en">
   <head>
     <meta charset="UTF-8">
     <link rel="icon" href="/favicon.ico">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Vite App</title>
+    <title>AI Chat Widget demo</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        max-width: 42rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+
+      pre {
+        overflow-x: auto;
+        padding: 1rem;
+        background: #f3f4f6;
+      }
+
+      /* A stylesheet rule, not a style attribute: a strict Content Security Policy blocks the attribute. */
+      ai-chat-widget {
+        --aiw-accent: #0f766e;
+      }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <h1>AI Chat Widget demo</h1>
+    <p>The chat runs a language model in your browser. It needs WebGPU and loads when you first open the chat.</p>
+    <p>To add the widget to your own page, load the script from the place where you host the build:</p>
+    <pre><code>&lt;script type="module" src="https://example.com/widget/widget.js"
+        data-ai-chat-widget data-content-src="/chat-content.json" data-lang="en"&gt;&lt;/script&gt;</code></pre>
+    <ai-chat-widget lang="en"></ai-chat-widget>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

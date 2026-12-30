@@ -73,6 +73,12 @@ Type-check the test files:
 yarn test:type-check
 ```
 
+Run the browser tests (they serve the built `dist/`, so run `yarn build` first; once, install Chromium with `yarn playwright install --with-deps chromium`):
+
+```sh
+yarn test:e2e
+```
+
 Type-check the application and create a production build:
 
 ```sh
@@ -85,14 +91,19 @@ Preview the production build locally after building:
 yarn preview
 ```
 
-The production files are written to `dist/` and use relative asset URLs. The entry script is small: it loads the chat code on demand, registers the configured custom element and appends it to the page. WebLLM (about 6 MB) is a separate chunk and the Web Worker is a separate file; both are fetched from next to the entry script.
+The production files are written to `dist/` and use relative asset URLs. The entry script is `dist/widget.js`. It is small: it loads the chat code on demand, registers the configured custom element and appends it to the page. WebLLM (about 6 MB) is a separate chunk and the Web Worker is a separate file; both are in `dist/assets/` with hashed names and are fetched from next to the entry script.
+
+- **Entry address:** `widget.js` keeps its name in every release. Use the address as it is, **without a query string**: chunks may import code from `widget.js`, and `widget.js?v=2` could run the entry twice or mix two releases.
+- **Caching:** let browsers revalidate `widget.js` (for example `Cache-Control: no-cache`). Files in `assets/` have a hash in the name, so they can be cached for a long time. Keep the previous release's `assets/` on the server for as long as visitors may still have a page open that loaded the older `widget.js`, for example a few days: such a page loads its chunks only when they are needed, and the chat fails to open if they are gone.
+- **CORS:** when the widget is hosted on another origin than the page, send CORS headers (`Access-Control-Allow-Origin`) on **all** script files: `widget.js`, the chunks and the worker file in `assets/`. They are loaded as modules.
+- **Migration:** earlier builds had a hashed entry file (`assets/index-XXXX.js`). That address no longer exists. Change the `src` of your script tag to the `widget.js` address.
 
 ## Embedding
 
-Load the generated entry file as a module script, ideally marking it so the widget can read its settings:
+Load `widget.js` from the build as a module script, ideally marking it so the widget can read its settings:
 
 ```html
-<script type="module" src="https://example.com/widget/assets/index-XXXX.js"
+<script type="module" src="https://example.com/widget/widget.js"
         data-ai-chat-widget data-content-src="/chat-content.json" data-lang="pl"></script>
 ```
 
@@ -105,7 +116,30 @@ Load the generated entry file as a module script, ideally marking it so the widg
 - **Updating the content:** change the URL (for example `/chat-content.json?v=2`) to publish an update; re-adding the element does not reload a source that is already loaded. Content applies to the whole page (one model per page), so use the same `content-src` on every element: the latest request wins, and an element without a source switches the page to the demo content.
 - **Trust:** whoever can edit the content file controls what the assistant says, including contact details and prices. Serve it over HTTPS from a host you control. A file on another origin needs CORS headers.
 - Hosts that want to unload the model call `document.querySelector("ai-chat-widget").destroy()`. Removing or moving the element never unloads the model. `destroy()` also stops a download or a reply that is still running.
-- **CSP and hosting:** the Web Worker is created from the script's origin, so a strict Content Security Policy needs `worker-src` (and `script-src`) to allow that origin, and cross-origin hosting needs CORS headers on the worker and chunk files.
+- **Accent colour:** set `--aiw-accent` on the widget element with a stylesheet rule, for example `ai-chat-widget { --aiw-accent: #0f766e; }`. Do not use a `style` attribute: a strict Content Security Policy blocks it.
+- **Element already in the page:** if the page has its own `<ai-chat-widget>` element, `data-content-src` and `data-lang` on the script tag are ignored. Set `content-src` and `lang` on the element. The nonce of the script tag is still used.
+
+### Content Security Policy and hosting
+
+`WIDGET` is the origin that serves `widget.js`. "Same origin" means the page and `WIDGET` are one origin.
+
+| Directive | Same origin | Another origin |
+| --- | --- | --- |
+| `script-src` | `'self'` | `WIDGET 'wasm-unsafe-eval'` |
+| `worker-src` | `'self'` | `blob: WIDGET` |
+| `style-src` | nonce of the marked script, or `'unsafe-inline'` | the same |
+| `connect-src` | origin of the content file | origin of the content file and the model hosts |
+
+- **Model hosts:** `https://huggingface.co`, the hosts it redirects downloads to, and `https://raw.githubusercontent.com`. **NOT verified:** this list has not been checked with a real model load. The redirect hosts are not known from the code, so check the list in a browser with WebGPU before you rely on it.
+- **Nonce:** put `nonce="..."` on the first script marked `data-ai-chat-widget`. The widget gives it to its style elements, so `style-src` does not need `'unsafe-inline'`.
+- **`'strict-dynamic'`:** it ignores host lists in `script-src`, so the script tag also needs the page's nonce. Set `worker-src` explicitly.
+- **Trusted Types:** `require-trusted-types-for 'script'` is not supported.
+- **Workers and policy:** a worker started from another origin goes through a `blob:` address, so it inherits the page's policy. A same-origin worker follows the policy sent with its own file. If your server adds a policy to script files, that policy needs `'wasm-unsafe-eval'` and the model hosts in `connect-src`.
+- **`blob:`:** allow it only in `worker-src`, and only for cross-origin hosting. Do not add it to `script-src`.
+- **Trust:** the widget origin runs code with the page's full rights. Host the build only on an origin you control.
+- **Integrity:** an `integrity` value on the `widget.js` script tag breaks at each release, because the file changes. It does not cover the chunks or the worker.
+- **Sandboxed frames:** a frame sandboxed without `allow-same-origin` sends `Origin: null`. The widget files then need CORS headers that accept it (`Access-Control-Allow-Origin: *`), and the page's policy needs `blob:` in `worker-src`.
+- Cross-origin hosting is not tested with a real model load.
 
 ## How it works
 
