@@ -14,6 +14,7 @@ import {
   sendMessage,
   abort,
 } from "@/services/aiEngine";
+import { contentStatus, retryContent } from "@/services/content";
 import { createTeaserScheduler } from "@/services/teaser";
 import { createTranslator, resolveLocale } from "@/i18n/messages";
 import type { MessageKey } from "@/i18n/messages";
@@ -100,6 +101,16 @@ const retryInitialization = async () => {
   }
 };
 
+// Independent of the model's bar: it covers the content file only and has its own Retry.
+const contentRetrying = computed(() => contentStatus.value === "retrying");
+const showContentNotice = computed(
+  () => contentStatus.value === "unavailable" || contentStatus.value === "retrying"
+);
+const retryLoadingContent = () => {
+  // The service logs the failure and keeps contentStatus up to date.
+  retryContent().catch(() => {});
+};
+
 watch(
   modelStatus,
   (status) => {
@@ -139,6 +150,8 @@ const onEnter = (event: KeyboardEvent) => {
 
 const sendErrorText = (error: unknown): string => {
   switch (error instanceof Error ? error.name : "") {
+    case "ContentUnavailableError":
+      return t.value("contentUnavailable");
     case "InputTooLongError":
       return t.value("errorMessageTooLong");
     case "ContextOverflowError":
@@ -168,6 +181,8 @@ const newChat = async () => {
 const send = async () => {
   const text = input.value.trim();
   if (!text || isGenerating.value || resetting.value) return;
+  // The draft stays in the composer; the notice already explains why nothing is sent.
+  if (showContentNotice.value) return;
   if (modelStatus.value.state !== "ready") {
     sendNotice.value =
       modelStatus.value.state === "error"
@@ -282,6 +297,13 @@ onBeforeUnmount(() => {
             class="retry"
             @click="retryInitialization"
           >
+            {{ t("retry") }}
+          </button>
+        </div>
+
+        <div v-if="showContentNotice" class="content-status" role="status" aria-live="polite">
+          <span>{{ contentRetrying ? t("contentLoading") : t("contentUnavailable") }}</span>
+          <button type="button" class="retry" :disabled="contentRetrying" @click="retryLoadingContent">
             {{ t("retry") }}
           </button>
         </div>
@@ -604,8 +626,20 @@ button {
   white-space: nowrap;
 }
 
-.model-status:has(.retry) {
+.model-status:has(.retry),
+.content-status {
   color: #b91c1c;
+}
+
+.content-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  text-align: center;
 }
 
 .retry {
@@ -620,6 +654,11 @@ button {
 
 .retry:hover {
   background: var(--surface);
+}
+
+.retry:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .dot {

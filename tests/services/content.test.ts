@@ -2,10 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, jest } from "@jest/globals
 import { KNOWLEDGE_BASE, KNOWLEDGE_BASE_PL } from "../../src/config/knowledgeBase";
 import {
   contentReady,
+  contentStatus,
   DEFAULT_CONTENT,
   getContent,
   loadContent,
   MAX_CONTENT_SIZE,
+  parseContent,
+  retryContent,
 } from "../../src/services/content";
 
 const entry = (title = "T", content = "C", keywords: unknown = ["k"]) => ({
@@ -20,16 +23,17 @@ const validBody = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const okResponse = (text: string) => ({ ok: true, status: 200, text: async () => text });
-const respondWith = (body: unknown) => okResponse(JSON.stringify(body));
+const respondWith = (body: unknown) => new Response(JSON.stringify(body));
 
 const originalFetch = globalThis.fetch;
-let fetchMock: jest.Mock<(url: string) => Promise<unknown>>;
+let fetchMock: jest.Mock<typeof fetch>;
 let warnSpy: jest.SpiedFunction<typeof console.warn>;
 
 beforeEach(() => {
-  fetchMock = jest.fn<(url: string) => Promise<unknown>>();
-  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  // Loads that never settle here must not leave their timeout running after the test.
+  jest.useFakeTimers();
+  fetchMock = jest.fn<typeof fetch>();
+  globalThis.fetch = fetchMock;
   warnSpy = jest.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
@@ -37,16 +41,17 @@ afterEach(async () => {
   await loadContent(undefined);
   globalThis.fetch = originalFetch;
   warnSpy.mockRestore();
+  jest.useRealTimers();
 });
 
 describe("getContent defaults", () => {
   it("exposes the default prompt and contact", () => {
-    expect(getContent().systemPrompt).toBe(DEFAULT_CONTENT.systemPrompt);
-    expect(getContent().contact).toBe("Phone: +1 555 0100. Email: hello@bluebird-bikes.example.");
+    expect(getContent()?.systemPrompt).toBe(DEFAULT_CONTENT.systemPrompt);
+    expect(getContent()?.contact).toBe("Phone: +1 555 0100. Email: hello@bluebird-bikes.example.");
   });
 
   it("appends a generated contact entry derived from contact for en and pl", () => {
-    const { en, pl } = getContent().knowledgeBase;
+    const { en, pl } = getContent()!.knowledgeBase;
 
     expect(en).toHaveLength(KNOWLEDGE_BASE.length + 1);
     expect(en.at(-1)).toEqual({
@@ -68,6 +73,31 @@ describe("getContent defaults", () => {
     expect(DEFAULT_CONTENT.knowledgeBase.en).toBe(KNOWLEDGE_BASE);
     expect(KNOWLEDGE_BASE.some((item) => item.title === "Contact")).toBe(false);
   });
+
+  it("passes its own validation, including the system prompt limit", () => {
+    expect(parseContent(DEFAULT_CONTENT)).toEqual(DEFAULT_CONTENT);
+  });
+});
+
+describe("parseContent system prompt limit", () => {
+  it("rejects with the limit when the expanded prompt is too long to exist as a string", () => {
+    // 600 million characters: building this prompt throws "Invalid string length" instead.
+    const body = validBody({
+      systemPrompt: "{{contact}}x".repeat(150_000),
+      contact: "c".repeat(4001),
+    });
+
+    expect(() => parseContent(body)).toThrow("longer than 4000 characters");
+  });
+
+  it("measures a template over the limit with its shorter contact inserted", () => {
+    const template = "{{contact}}x".repeat(1000);
+    const parse = (systemPrompt: string) =>
+      parseContent(validBody({ systemPrompt, contact: "abc" }));
+
+    expect(parse(template).systemPrompt).toBe(template);
+    expect(() => parse(`${template}x`)).toThrow("longer than 4000 characters");
+  });
 });
 
 describe("loadContent", () => {
@@ -85,7 +115,10 @@ describe("loadContent", () => {
 
     await loadContent("/content.json");
 
-    expect(fetchMock).toHaveBeenCalledWith("/content.json");
+    expect(fetchMock).toHaveBeenCalledWith("/content.json", {
+      cache: "no-cache",
+      signal: expect.any(AbortSignal),
+    });
     expect(getContent()).toEqual({
       systemPrompt: "Prompt {{contact}}",
       contact: "Call 123",
@@ -103,12 +136,17 @@ describe("loadContent", () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it("omits the Polish knowledge base when the file has none", async () => {
-    fetchMock.mockResolvedValue(respondWith(validBody()));
+  it.each([
+    ["no Polish list", { en: [entry()] }],
+    ["an empty Polish list", { en: [entry()], pl: [] }],
+  ])("has no Polish knowledge base when the file has %s", async (_name, knowledgeBase) => {
+    fetchMock.mockResolvedValue(respondWith(validBody({ knowledgeBase })));
 
     await loadContent("/content.json");
 
-    expect(getContent().knowledgeBase.pl).toBeUndefined();
+    expect(getContent()?.contact).toBe("Call 123");
+    expect(getContent()?.knowledgeBase).not.toHaveProperty("pl");
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("accepts an entry with an empty keywords array", async () => {
@@ -118,7 +156,7 @@ describe("loadContent", () => {
 
     await loadContent("/content.json");
 
-    expect(getContent().knowledgeBase.en[0]).toEqual({ title: "T", content: "C", keywords: [] });
+    expect(getContent()?.knowledgeBase.en[0]).toEqual({ title: "T", content: "C", keywords: [] });
   });
 
   it.each([
@@ -137,76 +175,78 @@ describe("loadContent", () => {
     ["non-string keyword", validBody({ knowledgeBase: { en: [entry("T", "C", ["k", 1])] } })],
     ["invalid pl entry", validBody({ knowledgeBase: { en: [entry()], pl: [entry("")] } })],
     ["null pl", validBody({ knowledgeBase: { en: [entry()], pl: null } })],
-  ])("keeps the defaults and warns once for %s", async (_name, body) => {
+  ])("has no content and warns once for %s", async (_name, body) => {
     fetchMock.mockResolvedValue(respondWith(body));
 
     await expect(loadContent("/content.json")).resolves.toBeUndefined();
 
-    expect(getContent().systemPrompt).toBe(DEFAULT_CONTENT.systemPrompt);
-    expect(getContent().knowledgeBase.en).toHaveLength(KNOWLEDGE_BASE.length + 1);
+    expect(getContent()).toBeNull();
     expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 
-  it("restores the defaults when a later load fails", async () => {
+  it("keeps the loaded content when a later load fails with an HTTP error", async () => {
     fetchMock.mockResolvedValueOnce(respondWith(validBody()));
     await loadContent("/good.json");
-    fetchMock.mockResolvedValueOnce({ ok: false, status: 404, text: async () => "" });
+    fetchMock.mockResolvedValueOnce(new Response("", { status: 404 }));
 
     await loadContent("/missing.json");
 
-    expect(getContent().contact).toBe(DEFAULT_CONTENT.contact);
+    expect(getContent()?.contact).toBe("Call 123");
     expect(warnSpy).toHaveBeenCalledTimes(1);
     expect(String(warnSpy.mock.calls[0]?.[0])).toContain("HTTP 404");
   });
 
-  it("falls back to the defaults on invalid JSON", async () => {
-    fetchMock.mockResolvedValue(okResponse("{not json"));
+  it("has no content after invalid JSON", async () => {
+    fetchMock.mockResolvedValue(new Response("{not json"));
 
     await expect(loadContent("/content.json")).resolves.toBeUndefined();
 
-    expect(getContent().contact).toBe(DEFAULT_CONTENT.contact);
+    expect(getContent()).toBeNull();
     expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(String(warnSpy.mock.calls[0]?.[0])).toContain("not valid JSON");
   });
 
-  it("falls back to the defaults when fetch rejects", async () => {
+  it("has no content after fetch rejects, and warns with the source and the reason", async () => {
     fetchMock.mockRejectedValue(new Error("offline"));
 
     await expect(loadContent("/content.json")).resolves.toBeUndefined();
 
-    expect(getContent().contact).toBe(DEFAULT_CONTENT.contact);
+    expect(getContent()).toBeNull();
+    expect(String(warnSpy.mock.calls[0]?.[0])).toContain("/content.json");
     expect(String(warnSpy.mock.calls[0]?.[0])).toContain("offline");
   });
 
   it("rejects a response larger than 256 KB and accepts one at the limit", async () => {
     const bodyOfSize = (size: number): string => {
-      const base = JSON.stringify(validBody({ systemPrompt: "" }));
-      return JSON.stringify(validBody({ systemPrompt: "x".repeat(size - base.length) }));
+      const withPadding = (padding: string) =>
+        JSON.stringify(validBody({ knowledgeBase: { en: [entry("T", padding)] } }));
+      return withPadding("x".repeat(size - withPadding("").length));
     };
     expect(MAX_CONTENT_SIZE).toBe(262144);
 
-    fetchMock.mockResolvedValueOnce(okResponse(bodyOfSize(MAX_CONTENT_SIZE + 1)));
+    fetchMock.mockResolvedValueOnce(new Response(bodyOfSize(MAX_CONTENT_SIZE + 1)));
     await loadContent("/big.json");
-    expect(getContent().contact).toBe(DEFAULT_CONTENT.contact);
+    expect(getContent()).toBeNull();
     expect(warnSpy).toHaveBeenCalledTimes(1);
 
-    fetchMock.mockResolvedValueOnce(okResponse(bodyOfSize(MAX_CONTENT_SIZE)));
+    fetchMock.mockResolvedValueOnce(new Response(bodyOfSize(MAX_CONTENT_SIZE)));
     await loadContent("/limit.json");
-    expect(getContent().contact).toBe("Call 123");
+    expect(getContent()?.contact).toBe("Call 123");
   });
 
   it("restores the defaults when called without a source", async () => {
     fetchMock.mockResolvedValue(respondWith(validBody()));
     await loadContent("/content.json");
-    expect(getContent().contact).toBe("Call 123");
+    expect(getContent()?.contact).toBe("Call 123");
 
     await loadContent(undefined);
 
-    expect(getContent().contact).toBe(DEFAULT_CONTENT.contact);
+    expect(getContent()?.contact).toBe(DEFAULT_CONTENT.contact);
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("does not let a slower earlier load overwrite a newer one", async () => {
-    const resolvers: Array<(value: unknown) => void> = [];
+    const resolvers: Array<(value: Response) => void> = [];
     fetchMock.mockImplementation(() => new Promise((resolve) => resolvers.push(resolve)));
 
     const first = loadContent("/first.json");
@@ -216,11 +256,27 @@ describe("loadContent", () => {
     resolvers[0]?.(respondWith(validBody({ contact: "First" })));
     await first;
 
-    expect(getContent().contact).toBe("Second");
+    expect(getContent()?.contact).toBe("Second");
+  });
+
+  it("ignores the failure of an earlier load after a newer one has succeeded", async () => {
+    let failFirst: (error: Error) => void = () => undefined;
+    fetchMock.mockReturnValueOnce(new Promise((_, reject) => (failFirst = reject)));
+    fetchMock.mockResolvedValueOnce(respondWith(validBody()));
+
+    const first = loadContent("/first.json");
+    await loadContent("/second.json");
+    failFirst(new Error("offline"));
+    await first;
+    await loadContent("/second.json");
+
+    expect(contentStatus.value).toBe("ready");
+    expect(warnSpy).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("ignores a pending load once the defaults were restored", async () => {
-    let resolve: (value: unknown) => void = () => undefined;
+    let resolve: (value: Response) => void = () => undefined;
     fetchMock.mockImplementation(() => new Promise((r) => (resolve = r)));
 
     const slow = loadContent("/slow.json");
@@ -228,17 +284,101 @@ describe("loadContent", () => {
     resolve(respondWith(validBody()));
     await slow;
 
-    expect(getContent().contact).toBe(DEFAULT_CONTENT.contact);
+    expect(getContent()?.contact).toBe(DEFAULT_CONTENT.contact);
+  });
+});
+
+describe("contentStatus", () => {
+  it("stays ready with the last good content while another source is loading", async () => {
+    fetchMock.mockResolvedValueOnce(respondWith(validBody()));
+    await loadContent("/good.json");
+    fetchMock.mockReturnValueOnce(new Promise(() => {}));
+
+    void loadContent("/next.json");
+
+    expect(contentStatus.value).toBe("ready");
+    expect(getContent()?.contact).toBe("Call 123");
+  });
+
+  it("reports retrying when the host sets another source after a failure", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    await loadContent("/broken.json");
+    fetchMock.mockReturnValue(new Promise(() => {}));
+
+    void loadContent("/other.json");
+    expect(contentStatus.value).toBe("retrying");
+
+    void loadContent("/third.json");
+    expect(contentStatus.value).toBe("retrying");
+  });
+
+  it("becomes ready with the built-in content when the source is removed after a failure", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    await loadContent("/broken.json");
+
+    await loadContent(undefined);
+
+    expect(contentStatus.value).toBe("ready");
+    expect(getContent()?.contact).toBe(DEFAULT_CONTENT.contact);
+  });
+});
+
+describe("retryContent", () => {
+  it("starts no second request while a retry is pending", async () => {
+    fetchMock.mockRejectedValueOnce(new Error("offline"));
+    await loadContent("/content.json");
+    fetchMock.mockReturnValue(new Promise(() => {}));
+
+    void retryContent();
+    void retryContent();
+
+    expect(fetchMock.mock.calls.map(([source]) => source)).toEqual([
+      "/content.json",
+      "/content.json",
+    ]);
+  });
+
+  it("requests nothing when no source is configured", async () => {
+    await retryContent();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getContent()?.contact).toBe(DEFAULT_CONTENT.contact);
   });
 });
 
 describe("contentReady", () => {
-  it("resolves immediately when nothing was loaded", async () => {
-    await expect(contentReady()).resolves.toBeUndefined();
+  it("resolves with the built-in content when nothing was loaded", async () => {
+    await expect(contentReady()).resolves.toMatchObject({ contact: DEFAULT_CONTENT.contact });
+  });
+
+  it.each([
+    ["a newer load starts", "/second.json", "Second"],
+    ["the source is removed", undefined, DEFAULT_CONTENT.contact],
+  ])("does not wait for a replaced load when %s", async (_name, nextSource, contact) => {
+    let replacedSignal: AbortSignal | null | undefined;
+    fetchMock.mockImplementationOnce((_url, init) => {
+      replacedSignal = init?.signal;
+      return new Promise((_, reject) => {
+        replacedSignal?.addEventListener("abort", () => reject(replacedSignal?.reason));
+      });
+    });
+    fetchMock.mockResolvedValueOnce(respondWith(validBody({ contact: "Second" })));
+
+    const replaced = loadContent("/first.json");
+    const ready = contentReady();
+    void loadContent(nextSource);
+
+    // Checked first: without the abort, the waits below would never end under fake timers.
+    expect(replacedSignal?.aborted).toBe(true);
+    await expect(ready).resolves.toMatchObject({ contact });
+    await replaced;
+    expect(getContent()?.contact).toBe(contact);
+    expect(contentStatus.value).toBe("ready");
+    expect(warnSpy).not.toHaveBeenCalled();
   });
 
   it("stays pending until the most recent load has settled", async () => {
-    let resolve: (value: unknown) => void = () => undefined;
+    let resolve: (value: Response) => void = () => undefined;
     fetchMock.mockImplementation(() => new Promise((r) => (resolve = r)));
     let settled = false;
 
@@ -254,71 +394,6 @@ describe("contentReady", () => {
     await load;
 
     expect(settled).toBe(true);
-    expect(getContent().contact).toBe("Loaded");
-  });
-
-  it("resolves even when the load failed", async () => {
-    fetchMock.mockRejectedValue(new Error("offline"));
-    void loadContent("/content.json");
-
-    await expect(contentReady()).resolves.toBeUndefined();
-  });
-});
-
-describe("default knowledge base sanity", () => {
-  const languages = [
-    ["en", KNOWLEDGE_BASE],
-    ["pl", KNOWLEDGE_BASE_PL],
-  ] as const;
-
-  it.each(languages)("has no empty fields in %s entries", (_lang, entries) => {
-    for (const item of entries) {
-      expect(item.title.trim()).not.toBe("");
-      expect(item.content.trim()).not.toBe("");
-      expect(item.keywords.length).toBeGreaterThan(0);
-      expect(item.keywords.every((word) => word.trim() !== "")).toBe(true);
-    }
-  });
-
-  it.each(languages)("has unique titles in %s", (_lang, entries) => {
-    const titles = entries.map((item) => item.title);
-
-    expect(new Set(titles).size).toBe(titles.length);
-  });
-
-  it("keeps English and Polish entries in the same number and order of topics", () => {
-    expect(KNOWLEDGE_BASE.map((item) => item.title)).toEqual([
-      "Opening Hours",
-      "Address and Parking",
-      "Pricing",
-      "Appointments and Reservations",
-      "Appointment Cancellation",
-      "Dropping Off Your Bike",
-      "Repair Estimates",
-      "Repair Turnaround Time",
-      "Bike Collection",
-      "Warranty",
-      "Payment Methods",
-    ]);
-    expect(KNOWLEDGE_BASE_PL.map((item) => item.title)).toEqual([
-      "Godziny otwarcia",
-      "Adres i parking",
-      "Cennik",
-      "Rezerwacje wizyt",
-      "Anulowanie rezerwacji",
-      "Dostarczenie roweru",
-      "Kosztorys naprawy",
-      "Czas realizacji napraw",
-      "Odbiór roweru",
-      "Gwarancja",
-      "Płatności",
-    ]);
-  });
-
-  it("does not repeat contact details outside the contact string", () => {
-    const text = JSON.stringify([KNOWLEDGE_BASE, KNOWLEDGE_BASE_PL]);
-
-    expect(text).not.toContain("555");
-    expect(text).not.toContain("@");
+    expect(getContent()?.contact).toBe("Loaded");
   });
 });

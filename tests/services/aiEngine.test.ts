@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, jest } from "@jest/globals";
+import type { Content } from "../../src/services/content";
 
 jest.mock("../../src/services/retriever", () => ({
   retrieve: jest.fn(),
@@ -42,14 +43,24 @@ const makeEngine = (): EngineStub => ({
   unload: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
 });
 
-const stream = async function* (...chunks: Chunk[]): AsyncGenerator<Chunk> {
+type Retrieve = (
+  content: string,
+  previousContent?: string,
+  knowledgeBase?: Content["knowledgeBase"]
+) => Promise<string>;
+
+const builtInKnowledge = expect.objectContaining({
+  en: expect.arrayContaining([expect.objectContaining({ title: "Opening Hours" })]),
+});
+
+const stream = async function*(...chunks: Chunk[]): AsyncGenerator<Chunk> {
   for (const chunk of chunks) yield chunk;
 };
 
 describe("aiEngine", () => {
   let api: typeof import("../../src/services/aiEngine");
   let createEngine: jest.Mock<EngineCreator>;
-  let retrieveMock: jest.Mock<(content: string, previousContent?: string) => Promise<string>>;
+  let retrieveMock: jest.Mock<Retrieve>;
   let MockWorker: typeof import("../mocks/workerMock").default;
 
   beforeEach(() => {
@@ -60,7 +71,7 @@ describe("aiEngine", () => {
     };
     createEngine = webLlmMock.CreateWebWorkerMLCEngine;
     retrieveMock = (jest.requireMock("../../src/services/retriever") as {
-      retrieve: jest.Mock<(content: string, previousContent?: string) => Promise<string>>;
+      retrieve: jest.Mock<Retrieve>;
     }).retrieve;
     retrieveMock.mockResolvedValue("retrieved context");
     MockWorker = jest.requireActual<typeof import("../mocks/workerMock")>(
@@ -396,7 +407,7 @@ describe("aiEngine", () => {
         truncated: true,
       });
       expect(onToken.mock.calls).toEqual([["Hello"], [" there"]]);
-      expect(retrieveMock).toHaveBeenCalledWith("Hi", undefined);
+      expect(retrieveMock).toHaveBeenCalledWith("Hi", undefined, builtInKnowledge);
       expect(engine.chat.completions.create.mock.calls[0]![0].messages).toEqual([
         { role: "system", content: expect.stringContaining("virtual assistant of Bluebird Bike Workshop") },
         {
@@ -789,7 +800,69 @@ describe("aiEngine", () => {
       await api.sendMessage("What are your hours?", jest.fn());
       await api.sendMessage("And on Sunday?", jest.fn());
 
-      expect(retrieveMock).toHaveBeenNthCalledWith(2, "And on Sunday?", "What are your hours?");
+      expect(retrieveMock).toHaveBeenNthCalledWith(
+        2,
+        "And on Sunday?",
+        "What are your hours?",
+        builtInKnowledge
+      );
+    });
+
+    it("fails a message when its content request times out, and answers after a retry", async () => {
+      const engine = await initialize();
+      const content = jest.requireActual<typeof import("../../src/services/content")>(
+        "../../src/services/content"
+      );
+      const originalFetch = globalThis.fetch;
+      const fetchMock = jest.fn<typeof fetch>();
+      const warning = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+      globalThis.fetch = fetchMock;
+      jest.useFakeTimers();
+
+      try {
+        fetchMock.mockImplementationOnce(
+          (_source, init) =>
+            new Promise((_, reject) => {
+              const signal = init!.signal!;
+              signal.addEventListener("abort", () => reject(signal.reason));
+            })
+        );
+        void content.loadContent("/content.json");
+        const failed = expect(api.sendMessage("First", jest.fn())).rejects.toBeInstanceOf(
+          api.ContentUnavailableError
+        );
+        await jest.advanceTimersByTimeAsync(9_999);
+        expect(api.isGenerating.value).toBe(true);
+        await jest.advanceTimersByTimeAsync(1);
+        await failed;
+        expect(api.isGenerating.value).toBe(false);
+
+        fetchMock.mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              systemPrompt: "Loaded prompt",
+              contact: "Call 123",
+              knowledgeBase: { en: [{ title: "Tyres", content: "We sell tyres.", keywords: [] }] },
+            })
+          )
+        );
+        engine.chat.completions.create.mockResolvedValue(
+          stream({ choices: [{ delta: { content: "Answer" }, finish_reason: "stop" }] })
+        );
+        await content.retryContent();
+
+        await expect(api.sendMessage("Second", jest.fn())).resolves.toMatchObject({
+          text: "Answer",
+        });
+        expect(engine.chat.completions.create.mock.calls[0]![0].messages).toEqual([
+          { role: "system", content: "Loaded prompt" },
+          { role: "user", content: expect.stringContaining("Second") },
+        ]);
+      } finally {
+        jest.useRealTimers();
+        globalThis.fetch = originalFetch;
+        warning.mockRestore();
+      }
     });
 
     it("stores a partial reply in history when stopped while the next stream step never settles", async () => {
