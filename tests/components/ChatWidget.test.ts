@@ -31,6 +31,7 @@ jest.mock("../../src/services/aiEngine", () => ({
 }));
 
 import ChatWidget from "../../src/components/ChatWidget.ce.vue";
+import { newChat } from "../../src/services/conversation";
 
 describe("ChatWidget", () => {
   let wrapper: VueWrapper;
@@ -55,13 +56,16 @@ describe("ChatWidget", () => {
     destroyEngine.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     wrapper?.unmount();
+    // The conversation belongs to the page, so it would stay for the next test.
+    startNewChat.mockReset().mockResolvedValue(undefined);
+    await newChat();
     jest.useRealTimers();
   });
 
   describe("lifecycle", () => {
-    it("does not dispose the shared engine when the element is removed, but aborts generation", () => {
+    it("does not dispose the shared engine when the last widget is removed, but aborts generation", () => {
       mountWidget();
       wrapper.unmount();
 
@@ -139,6 +143,31 @@ describe("ChatWidget", () => {
       await wrapper.vm.$nextTick();
 
       expect(wrapper.find(".teaser").exists()).toBe(false);
+    });
+
+    const showTeaser = async () => {
+      mountWidget();
+      jest.advanceTimersByTime(800);
+      await wrapper.vm.$nextTick();
+    };
+
+    it("C1 opens the chat and hides the teaser when its text is clicked", async () => {
+      await showTeaser();
+
+      await wrapper.get(".teaser-body").trigger("click");
+
+      expect(isOpen()).toBe(true);
+      expect(wrapper.find(".teaser").exists()).toBe(false);
+    });
+
+    it("C1 hides the teaser and leaves the chat closed when its close button is clicked", async () => {
+      await showTeaser();
+
+      await wrapper.get('button[aria-label="Close tip"]').trigger("click");
+
+      expect(wrapper.find(".teaser").exists()).toBe(false);
+      expect(isOpen()).toBe(false);
+      expect(launcher().attributes("aria-expanded")).toBe("false");
     });
   });
 
@@ -395,6 +424,29 @@ describe("ChatWidget", () => {
       expect(wrapper.get(".launcher").attributes("aria-label")).toBe("Otwórz czat");
       expect(wrapper.find('button[aria-label="Nowy czat"]').exists()).toBe(true);
     });
+
+    it.each([
+      { pageLang: "pl", browser: "en-US", label: "Otwórz czat" },
+      { pageLang: "en", browser: "pl-PL", label: "Open chat" },
+      { pageLang: "", browser: "pl-PL", label: "Otwórz czat" },
+      { pageLang: "", browser: "de-DE", label: "Open chat" },
+    ])(
+      "C2 without lang uses page lang '$pageLang', then browser language $browser",
+      ({ pageLang, browser, label }) => {
+        const previous = document.documentElement.getAttribute("lang");
+        const language = jest.spyOn(navigator, "language", "get").mockReturnValue(browser);
+        try {
+          document.documentElement.setAttribute("lang", pageLang);
+          mountWidget();
+
+          expect(launcher().attributes("aria-label")).toBe(label);
+        } finally {
+          language.mockRestore();
+          if (previous === null) document.documentElement.removeAttribute("lang");
+          else document.documentElement.setAttribute("lang", previous);
+        }
+      }
+    );
 
     it("reacts to changes of the lang prop", async () => {
       wrapper = mount(ChatWidget, { attachTo: document.body, props: { lang: "en" } });

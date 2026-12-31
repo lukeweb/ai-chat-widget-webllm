@@ -150,6 +150,26 @@ describe("main entry script", () => {
     expect(document.querySelector("x-r8-widget")).toBeNull();
   });
 
+  it("C destroy() on the mounted element calls destroyChat of the conversation once", async () => {
+    Object.defineProperty(document, "readyState", { configurable: true, value: "complete" });
+    const destroyChat = jest.fn(async () => undefined);
+    jest.doMock("@/services/conversation", () => ({ destroyChat }));
+    jest.doMock("../src/components/ChatWidget.ce.vue", () => ({ default: {} }));
+    try {
+      await importEntry("x-destroy-widget");
+      await waitFor(() => document.querySelector("x-destroy-widget") !== null);
+      const element = document.querySelector<HTMLElement & { destroy(): Promise<void> }>(
+        "x-destroy-widget"
+      );
+
+      await element?.destroy();
+
+      expect(destroyChat).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.dontMock("@/services/conversation");
+    }
+  });
+
   it("R9 mounting does not start the model", async () => {
     Object.defineProperty(document, "readyState", { configurable: true, value: "complete" });
     const startEngine = jest.fn();

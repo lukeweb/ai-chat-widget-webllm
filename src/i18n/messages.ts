@@ -31,7 +31,7 @@ const en = {
     "The assistant could not start or stopped working. Retry, and if that does not help, reload the page.",
   barCancelled: "Model loading was interrupted.",
   retry: "Retry",
-  noticeModelError: "The model could not be loaded. Retry loading before sending your message.",
+  noticeNotSent: "Your message has not been sent.",
   noticeModelPreparing: "The model is still preparing. Your message has not been sent.",
   contentUnavailable: "Information is unavailable right now. Please try again.",
   contentLoading: "Loading information…",
@@ -39,6 +39,7 @@ const en = {
   errorConversationTooLong: "This conversation is too long. Start a new chat to continue.",
   errorGeneric: "An error occurred while generating the response.",
   errorEmptyResponse: "Failed to generate a response.",
+  replyIncomplete: "This reply is incomplete because an error occurred.",
   disclaimer: "The AI assistant runs locally in your browser. Responses may be inaccurate.",
   teaser: "Hello! Have a question? I'm happy to help.",
 } as const;
@@ -77,7 +78,7 @@ const pl: Record<MessageKey, string> = {
     "Asystent nie uruchomił się lub przestał działać. Spróbuj ponownie, a jeśli to nie pomoże, odśwież stronę.",
   barCancelled: "Wczytywanie modelu zostało przerwane.",
   retry: "Spróbuj ponownie",
-  noticeModelError: "Nie udało się wczytać modelu. Ponów wczytywanie, zanim wyślesz wiadomość.",
+  noticeNotSent: "Twoja wiadomość nie została wysłana.",
   noticeModelPreparing: "Model wciąż się przygotowuje. Twoja wiadomość nie została wysłana.",
   contentUnavailable: "Informacje są chwilowo niedostępne. Spróbuj ponownie.",
   contentLoading: "Wczytywanie informacji…",
@@ -85,6 +86,7 @@ const pl: Record<MessageKey, string> = {
   errorConversationTooLong: "Ta rozmowa jest zbyt długa. Rozpocznij nowy czat, aby kontynuować.",
   errorGeneric: "Wystąpił błąd podczas generowania odpowiedzi.",
   errorEmptyResponse: "Nie udało się wygenerować odpowiedzi.",
+  replyIncomplete: "Ta odpowiedź jest niepełna, ponieważ wystąpił błąd.",
   disclaimer:
     "Asystent AI działa lokalnie w Twojej przeglądarce. Odpowiedzi mogą być nieprawidłowe.",
   teaser: "Cześć! Masz pytanie? Chętnie pomogę.",

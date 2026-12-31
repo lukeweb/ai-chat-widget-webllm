@@ -34,6 +34,7 @@ jest.mock("../../src/services/aiEngine", () => ({
 }));
 
 import ChatWidget from "../../src/components/ChatWidget.ce.vue";
+import { newChat } from "../../src/services/conversation";
 
 const originalFetch = globalThis.fetch;
 const originalTextDecoder = globalThis.TextDecoder;
@@ -90,6 +91,9 @@ describe("ChatWidget with the real content service", () => {
 
   afterEach(async () => {
     wrapper?.unmount();
+    // The conversation belongs to the page, so it would stay for the next test.
+    startNewChat.mockReset().mockResolvedValue(undefined);
+    await newChat();
     await loadContent(undefined);
     globalThis.fetch = originalFetch;
     globalThis.TextDecoder = originalTextDecoder;

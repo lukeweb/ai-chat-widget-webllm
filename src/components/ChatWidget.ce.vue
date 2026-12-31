@@ -6,23 +6,22 @@ import {
   TEASER_DELAY_MS,
   TEASER_VISIBLE_MS,
 } from "@/config/appConfig";
-import {
-  startEngine,
-  startNewChat,
-  isGenerating,
-  modelStatus,
-  sendMessage,
-  abort,
-} from "@/services/aiEngine";
+import { startEngine, isGenerating, modelStatus, abort } from "@/services/aiEngine";
 import { contentStatus, retryContent } from "@/services/content";
+import {
+  attachWidget,
+  isResetting,
+  messages,
+  newChat as resetConversation,
+  send as sendToConversation,
+} from "@/services/conversation";
+import type { Message } from "@/services/conversation";
 import { createTeaserScheduler } from "@/services/teaser";
 import { createTranslator, resolveLocale } from "@/i18n/messages";
 import type { MessageKey } from "@/i18n/messages";
 import type { FailureReason } from "@/services/engineErrors";
 
 const props = defineProps<{ lang?: string }>();
-
-type Msg = { role: "user" | "assistant"; text: string };
 
 const open = ref(false);
 const teaser = ref(false);
@@ -31,6 +30,15 @@ const listEl = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const launcherEl = ref<HTMLButtonElement | null>(null);
 const announcement = ref("");
+
+// About one line of text (21 px). It is used only for returning to the end: a smaller step up is
+// the visitor scrolling, and the direction tells it apart from the list changing its size.
+const FOLLOW_DISTANCE_PX = 24;
+// Plain variables: they are read only by the scroll logic, never by the template. The last position
+// and height are what the list had when `following` was last updated.
+let following = true;
+let lastTop = 0;
+let lastHeight = 0;
 
 const locale = computed(() =>
   resolveLocale({
@@ -41,11 +49,13 @@ const locale = computed(() =>
 );
 const t = computed(() => createTranslator(locale.value));
 
-const greeting = (): Msg => ({ role: "assistant", text: t.value("greeting") });
-const messages = ref<Msg[]>([greeting()]);
-// Incremented on every reset so that a send() started earlier can detect it is stale
-let conversationId = 0;
-const resetting = ref(false);
+// A notice replaces an empty text; after some text it is the sign, shown apart from the text.
+const messageText = (message: Message): string =>
+  message.notice && !message.text ? t.value(message.notice) : message.text;
+const messageSign = (message: Message): string =>
+  message.notice && message.text ? t.value(message.notice) : "";
+
+const releaseWidget = attachWidget();
 
 const teaserScheduler = createTeaserScheduler({
   delayMs: TEASER_DELAY_MS,
@@ -85,15 +95,22 @@ const modelStatusLabel = computed(() => {
   }
 });
 
-const sendNotice = ref("");
-const showStatusBar = computed(
-  () =>
-    modelStatus.value.state === "error" ||
-    modelStatus.value.state === "cancelled" ||
-    sendNotice.value !== ""
-);
+// Set by a send attempt while the model is not ready; the draft stays in the composer.
+const notSent = ref(false);
+const barText = computed(() => {
+  const status = modelStatus.value;
+  const parts: string[] = [];
+  if (status.state === "error" || status.state === "cancelled") {
+    if (notSent.value) parts.push(t.value("noticeNotSent"));
+    parts.push(t.value(status.state === "error" ? BAR_ERROR_KEYS[status.reason] : "barCancelled"));
+  } else if (notSent.value && status.state !== "ready") {
+    parts.push(t.value("noticeModelPreparing"));
+  }
+  return parts.join(" ");
+});
+const showStatusBar = computed(() => barText.value !== "");
 const retryInitialization = async () => {
-  sendNotice.value = "";
+  notSent.value = false;
   try {
     await startEngine();
   } catch {
@@ -114,7 +131,7 @@ const retryLoadingContent = () => {
 watch(
   modelStatus,
   (status) => {
-    if (status.state === "ready") sendNotice.value = "";
+    if (status.state === "ready") notSent.value = false;
   },
   { immediate: true }
 );
@@ -123,6 +140,33 @@ watch(
 onMounted(() => teaserScheduler.schedule());
 
 let engineRequested = false;
+
+const rememberPosition = (list: HTMLElement) => {
+  lastTop = list.scrollTop;
+  lastHeight = list.scrollHeight;
+};
+
+const scrollToEnd = () => {
+  const list = listEl.value;
+  if (!list) return;
+  list.scrollTop = list.scrollHeight;
+  rememberPosition(list);
+};
+
+// Moving up by more than 1 px is the visitor scrolling, unless the list only shrank: then the
+// browser moves it to its end or to the end of the earlier content. 1 px covers rounding.
+const updateFollowing = () => {
+  const list = listEl.value;
+  if (!list) return;
+  const { scrollTop, scrollHeight, clientHeight } = list;
+  const distance = scrollHeight - scrollTop - clientHeight;
+  if (scrollTop < lastTop && scrollTop < lastHeight - clientHeight - 1 && distance > 1) {
+    following = false;
+  } else if (distance <= 1 || (scrollTop > lastTop && distance <= FOLLOW_DISTANCE_PX)) {
+    following = true;
+  }
+  rememberPosition(list);
+};
 
 const toggle = async () => {
   open.value = !open.value;
@@ -133,8 +177,13 @@ const toggle = async () => {
   }
   teaserScheduler.hide();
   await nextTick();
-  if (open.value) inputEl.value?.focus();
-  else launcherEl.value?.focus();
+  if (open.value) {
+    following = true;
+    scrollToEnd();
+    inputEl.value?.focus();
+  } else {
+    launcherEl.value?.focus();
+  }
 };
 
 const close = () => {
@@ -148,95 +197,82 @@ const onEnter = (event: KeyboardEvent) => {
   void send();
 };
 
-const sendErrorText = (error: unknown): string => {
-  switch (error instanceof Error ? error.name : "") {
-    case "ContentUnavailableError":
-      return t.value("contentUnavailable");
-    case "InputTooLongError":
-      return t.value("errorMessageTooLong");
-    case "ContextOverflowError":
-      return t.value("errorConversationTooLong");
-    default:
-      return t.value("errorGeneric");
-  }
-};
-
 const newChat = async () => {
-  if (resetting.value) return;
-  resetting.value = true;
-  conversationId++;
-  try {
-    await startNewChat();
-  } catch {
-    // The visible conversation is reset regardless of service failures.
-  } finally {
-    messages.value = [greeting()];
-    sendNotice.value = "";
-    announcement.value = "";
-    input.value = "";
-    resetting.value = false;
-  }
-};
-
-const send = async () => {
-  const text = input.value.trim();
-  if (!text || isGenerating.value || resetting.value) return;
-  // The draft stays in the composer; the notice already explains why nothing is sent.
-  if (showContentNotice.value) return;
-  if (modelStatus.value.state !== "ready") {
-    sendNotice.value =
-      modelStatus.value.state === "error"
-        ? t.value("noticeModelError")
-        : t.value("noticeModelPreparing");
-    return;
-  }
+  if (isResetting.value) return;
+  notSent.value = false;
   input.value = "";
-  sendNotice.value = "";
-
-  messages.value.push({ role: "user", text });
-  messages.value.push({ role: "assistant", text: "" });
-  // Take the reactive proxy from the array, mutating a plain object would not update the UI
-  const reply = messages.value[messages.value.length - 1];
-
-  if (!reply) return;
-
-  const id = conversationId;
-  const isStale = () => id !== conversationId;
-  announcement.value = t.value("typing");
-  try {
-    const result = await sendMessage(text, (token) => {
-      if (!isStale()) reply.text += token;
-    });
-    if (isStale()) return;
-    if (result.aborted) {
-      const replyIndex = messages.value.indexOf(reply);
-      if (!reply.text && replyIndex !== -1) messages.value.splice(replyIndex, 1);
-      announcement.value = "";
-      return;
-    }
-    if (result.truncated) reply.text += " …";
-    if (!reply.text) reply.text = t.value("errorEmptyResponse");
-    announcement.value = reply.text;
-  } catch (error) {
-    if (isStale()) return;
-    reply.text ||= sendErrorText(error);
-    announcement.value = reply.text;
-  }
+  await resetConversation();
 };
 
-// Keep the newest message in view while tokens stream in
+// Any widget or the host page can replace the conversation. Synchronous, so that it cannot clear
+// the announcement of a message sent right afterwards.
 watch(
   messages,
   () => {
-    if (listEl.value) listEl.value.scrollTop = listEl.value.scrollHeight;
+    announcement.value = "";
+    following = true;
+    lastTop = 0;
   },
-  { deep: true, flush: "post" }
+  { flush: "sync" }
 );
+
+const send = async () => {
+  const text = input.value.trim();
+  if (!text || isGenerating.value || isResetting.value) return;
+  // The draft stays in the composer; the notices explain why nothing is sent.
+  if (modelStatus.value.state !== "ready") {
+    notSent.value = true;
+    return;
+  }
+  if (showContentNotice.value) return;
+  input.value = "";
+  notSent.value = false;
+  following = true;
+  lastTop = 0;
+
+  announcement.value = t.value("typing");
+  const reply = await sendToConversation(text);
+  announcement.value = reply
+    ? [messageText(reply), messageSign(reply)].filter(Boolean).join(" ")
+    : "";
+};
+
+// Keep the end of the list in view while the visitor is at the end. Only the last message changes
+// while a reply streams, so only it is read. A closed window has no layout to scroll. The visitor
+// may have moved the list before its `scroll` event arrives, so the position is checked first.
+watch(
+  [
+    () => messages.value.length,
+    () => messages.value[messages.value.length - 1]?.text,
+    () => messages.value[messages.value.length - 1]?.notice,
+  ],
+  () => {
+    if (!open.value || !following) return;
+    updateFollowing();
+    if (following) scrollToEnd();
+  },
+  { flush: "post" }
+);
+
+// The browser resets the list to the top when the element is moved, which is not the visitor
+// scrolling. The element announces it with "reconnected" (same name in createWidgetElement.ts).
+const restorePosition = () => {
+  const list = listEl.value;
+  if (!open.value || !list) return;
+  if (following) scrollToEnd();
+  else list.scrollTop = lastTop;
+};
+let rootNode: Node | null = null;
+onMounted(() => {
+  rootNode = listEl.value?.getRootNode() ?? null;
+  rootNode?.addEventListener("reconnected", restorePosition);
+});
 
 // The engine is a page-wide singleton: removing or moving the element must not unload the model.
 onBeforeUnmount(() => {
+  rootNode?.removeEventListener("reconnected", restorePosition);
   teaserScheduler.dispose();
-  abort();
+  releaseWidget();
 });
 </script>
 
@@ -269,7 +305,7 @@ onBeforeUnmount(() => {
             class="icon-btn"
             :aria-label="t('newChat')"
             :title="t('newChat')"
-            :disabled="resetting"
+            :disabled="isResetting"
             @click="newChat"
           >
             <svg class="icon" viewBox="0 0 24 24">
@@ -284,13 +320,7 @@ onBeforeUnmount(() => {
 
         <!-- Progress is shown in the header; this bar only carries notices and recovery actions. -->
         <div v-if="showStatusBar" class="model-status" role="status" aria-live="polite">
-          <span v-if="modelStatus.state === 'error'">
-            {{ t(BAR_ERROR_KEYS[modelStatus.reason]) }}
-          </span>
-          <span v-else-if="modelStatus.state === 'cancelled'">
-            {{ t("barCancelled") }}
-          </span>
-          <span v-else-if="sendNotice">{{ sendNotice }}</span>
+          <span>{{ barText }}</span>
           <button
             v-if="modelStatus.state === 'error' || modelStatus.state === 'cancelled'"
             type="button"
@@ -308,17 +338,21 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div ref="listEl" class="messages" role="log" aria-live="off">
+        <div ref="listEl" class="messages" role="log" aria-live="off" @scroll="updateFollowing">
+          <div class="row assistant">
+            <div class="bubble">{{ t("greeting") }}</div>
+          </div>
           <div v-for="(m, i) in messages" :key="i" class="row" :class="m.role">
             <div class="bubble">
               <span
-                v-if="m.text === '' && isGenerating"
+                v-if="messageText(m) === ''"
                 class="typing"
                 :aria-label="t('typing')"
               >
                 <i></i><i></i><i></i>
               </span>
-              <template v-else>{{ m.text }}</template>
+              <template v-else>{{ messageText(m) }}</template>
+              <span v-if="messageSign(m)" class="sign">{{ messageSign(m) }}</span>
             </div>
           </div>
         </div>
@@ -719,6 +753,12 @@ button {
   background: var(--accent);
   color: #fff;
   border-bottom-right-radius: 4px;
+}
+
+/* Block, so that it stands on its own line without adding white space to the preserved text */
+.sign {
+  display: block;
+  color: #b91c1c;
 }
 
 .typing {

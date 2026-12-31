@@ -26,6 +26,7 @@ jest.mock("../../src/services/aiEngine", () => ({
 }));
 
 import ChatWidget from "../../src/components/ChatWidget.ce.vue";
+import { newChat } from "../../src/services/conversation";
 
 describe("ChatWidget content availability", () => {
   let wrapper: VueWrapper;
@@ -51,8 +52,11 @@ describe("ChatWidget content availability", () => {
     startNewChat.mockReset().mockResolvedValue(undefined);
     isGenerating.value = false;
   });
-  afterEach(() => {
+  afterEach(async () => {
     wrapper?.unmount();
+    // The conversation belongs to the page, so it would stay for the next test.
+    startNewChat.mockReset().mockResolvedValue(undefined);
+    await newChat();
     jest.useRealTimers();
   });
 
@@ -128,6 +132,22 @@ describe("ChatWidget content availability", () => {
     await wrapper.get(".model-status .retry").trigger("click");
     expect(startEngine).toHaveBeenCalledTimes(1);
     expect(retryContent).toHaveBeenCalledTimes(1);
+  });
+
+  it("[B4 Content unavailable / send with a failed model] shows both notices", async () => {
+    contentStatus.value = "unavailable";
+    status.value = { state: "error", message: "private detail", reason: "network" };
+    mountWidget();
+    await openChat();
+    await draft("Keep this draft");
+    await enter();
+
+    expect(wrapper.get(".model-status > span").text()).toBe(
+      "Your message has not been sent. The model could not be downloaded. Check your internet connection, then retry."
+    );
+    expect(wrapper.get(".content-status").text()).toContain(unavailableText("en"));
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect((wrapper.get("textarea").element as HTMLTextAreaElement).value).toBe("Keep this draft");
   });
 
   it("[Content loading / no notice] keeps the initial load unobtrusive", async () => {

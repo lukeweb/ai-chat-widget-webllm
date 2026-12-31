@@ -19,7 +19,7 @@ const mount = async () => {
         createWidgetElement(defineCustomElement(ChatWidget, { nonce }), {
           // Resolved lazily so the services stay in the on-demand chunk, not in the entry bundle.
           loadContent: async (src) => (await import("@/services/content")).loadContent(src),
-          destroyEngine: async () => (await import("@/services/aiEngine")).destroyEngine(),
+          destroyEngine: async () => (await import("@/services/conversation")).destroyChat(),
         })
       );
     }

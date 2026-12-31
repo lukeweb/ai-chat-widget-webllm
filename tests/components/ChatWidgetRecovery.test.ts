@@ -15,6 +15,7 @@ jest.mock("../../src/services/content", () => ({
 import { CreateWebWorkerMLCEngine } from "@mlc-ai/web-llm";
 import ChatWidget from "../../src/components/ChatWidget.ce.vue";
 import * as engine from "../../src/services/aiEngine";
+import { destroyChat } from "../../src/services/conversation";
 import { retrieve } from "../../src/services/retriever";
 import { contentReady } from "../../src/services/content";
 import { MockWorker } from "../mocks/workerMock";
@@ -75,13 +76,13 @@ describe("ChatWidget with the real engine service", () => {
     workers = workerModule.MockWorker.instances;
     create = CreateWebWorkerMLCEngine as unknown as typeof create;
     create.mockReset();
-    await engine.destroyEngine();
+    await destroyChat();
     wrapper = mount(ChatWidget, { attachTo: document.body });
   });
 
   afterEach(async () => {
     wrapper?.unmount();
-    await engine.destroyEngine();
+    await destroyChat();
     delete (navigator as { gpu?: unknown }).gpu;
   });
 
@@ -124,6 +125,9 @@ describe("ChatWidget with the real engine service", () => {
 
     await wrapper.get(".retry").trigger("click");
     await settle();
+    const bubbles = () => wrapper.findAll(".bubble").map((bubble) => bubble.text());
+    const earlier = ["Hello! How can I help?", "Earlier question", "Earlier answer"];
+    expect(bubbles()).toEqual(earlier);
     await submit("Follow up");
     await settle();
     const request = second.chat.completions.create.mock.calls[0]?.[0] as { messages: Array<{ content: string }> };
@@ -131,7 +135,7 @@ describe("ChatWidget with the real engine service", () => {
       "Test prompt", "Earlier question", "Earlier answer",
       "KNOWLEDGE BASE:\n(no relevant information found)\n\nQUESTION:\nFollow up",
     ]);
-    expect(wrapper.get(".messages").text()).toContain("Next answer");
+    expect(bubbles()).toEqual([...earlier, "Follow up", "Next answer"]);
   });
 
   it("[Stopping a reply / before first text] removes the empty bubble and ignores a late chunk", async () => {
@@ -178,7 +182,9 @@ describe("ChatWidget with the real engine service", () => {
         yield { choices: [{ delta: { content: " hidden" } }] };
       },
     });
-    create.mockResolvedValue(model);
+    const second = makeEngine();
+    second.chat.completions.create.mockResolvedValue(oneChunk("Next answer"));
+    create.mockResolvedValueOnce(model).mockResolvedValueOnce(second);
     await open();
     await settle();
     await submit("Question");
@@ -188,9 +194,23 @@ describe("ChatWidget with the real engine service", () => {
     await settle();
     continueStream?.();
     await settle();
-    expect(wrapper.get(".messages").text()).toContain("Partial answer");
+    const failedReply = "Partial answerThis reply is incomplete because an error occurred.";
+    expect(wrapper.findAll(".bubble").at(-1)?.element.textContent).toBe(failedReply);
     expect(wrapper.get(".messages").text()).not.toContain("hidden");
     expect(wrapper.get(".model-status").text()).toContain("Close other tabs and apps");
+
+    await wrapper.get(".retry").trigger("click");
+    await settle();
+    await submit("Follow up");
+    await settle();
+    expect(wrapper.findAll(".bubble").map((bubble) => bubble.element.textContent?.trim())).toEqual([
+      "Hello! How can I help?", "Question", failedReply, "Follow up", "Next answer",
+    ]);
+    const request = second.chat.completions.create.mock.calls[0]?.[0] as { messages: Array<{ content: string }> };
+    expect(request.messages.map((message) => message.content)).toEqual([
+      "Test prompt",
+      "KNOWLEDGE BASE:\n(no relevant information found)\n\nQUESTION:\nFollow up",
+    ]);
   });
 
   it("[Overflow / New chat] retains a ready engine and accepts a fresh conversation", async () => {

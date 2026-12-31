@@ -35,6 +35,7 @@ jest.mock("../../src/services/aiEngine", () => ({
 }));
 
 import ChatWidget from "../../src/components/ChatWidget.ce.vue";
+import { newChat } from "../../src/services/conversation";
 
 const advice = {
   unsupported: {
@@ -57,6 +58,23 @@ const advice = {
     en: "The assistant could not start or stopped working. Retry, and if that does not help, reload the page.",
     pl: "Asystent nie uruchomił się lub przestał działać. Spróbuj ponownie, a jeśli to nie pomoże, odśwież stronę.",
   },
+} as const;
+
+const incomplete = {
+  en: "This reply is incomplete because an error occurred.",
+  pl: "Ta odpowiedź jest niepełna, ponieważ wystąpił błąd.",
+} as const;
+const notSent = {
+  en: "Your message has not been sent.",
+  pl: "Twoja wiadomość nie została wysłana.",
+} as const;
+const cancelledText = {
+  en: "Model loading was interrupted.",
+  pl: "Wczytywanie modelu zostało przerwane.",
+} as const;
+const stillPreparing = {
+  en: "The model is still preparing. Your message has not been sent.",
+  pl: "Model wciąż się przygotowuje. Twoja wiadomość nie została wysłana.",
 } as const;
 
 describe("ChatWidget engine failure handling", () => {
@@ -86,8 +104,11 @@ describe("ChatWidget engine failure handling", () => {
     destroyEngine.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     wrapper?.unmount();
+    // The conversation belongs to the page, so it would stay for the next test.
+    startNewChat.mockReset().mockResolvedValue(undefined);
+    await newChat();
     jest.useRealTimers();
   });
 
@@ -195,16 +216,224 @@ describe("ChatWidget engine failure handling", () => {
     expect(wrapper.get('button[type="submit"]').attributes("aria-label")).toBe("Send");
   });
 
-  it("[Sending while failed / keeps draft and reason advice] does not send and retains GPU guidance", async () => {
+  const lastBubble = () => wrapper.findAll(".bubble").at(-1)!;
+  const liveText = () => wrapper.get(".sr-only").text();
+  /** The one element of the bar that holds its text, without the Retry button. */
+  const barText = () => wrapper.get(".model-status > span").text();
+  const draftValue = () => (wrapper.get("textarea").element as HTMLTextAreaElement).value;
+  const setStatus = async (next: ModelStatus) => {
+    status.value = next;
+    await wrapper.vm.$nextTick();
+  };
+  const failAfterPartialText = async () => {
+    sendMessage.mockImplementation(async (_text, onToken) => {
+      onToken("Partial answer");
+      throw new Error("InternalError: secret technical detail");
+    });
+    await enterDraft("Question");
+    await jest.runAllTimersAsync();
+  };
+
+  it.each(["en", "pl"] as const)(
+    "[A2 failure after partial text in %s] keeps the text, shows the sign below it and announces both",
+    async (lang) => {
+      mountWidget(lang);
+      await openChat();
+      await failAfterPartialText();
+
+      const sign = incomplete[lang];
+      // The bubble preserves white space, so the exact textContent shows that none was added.
+      expect(lastBubble().element.textContent).toBe(`Partial answer${sign}`);
+      // The sign has its own element, apart from the text.
+      expect(lastBubble().findAll("*").map((element) => element.element.textContent)).toContain(sign);
+      expect(liveText().startsWith("Partial answer")).toBe(true);
+      expect(liveText().endsWith(sign)).toBe(true);
+      expect(liveText().slice("Partial answer".length, -sign.length).trim()).toBe("");
+      expect(wrapper.html()).not.toContain("secret technical detail");
+      expect(wrapper.html()).not.toContain("InternalError");
+    }
+  );
+
+  it("[A5 sign after a lang change] translates the sign and keeps the reply and the announced text", async () => {
+    mountWidget("en");
+    await openChat();
+    await failAfterPartialText();
+    const announced = liveText();
+
+    await wrapper.setProps({ lang: "pl" });
+
+    expect(lastBubble().element.textContent).toBe(`Partial answer${incomplete.pl}`);
+    expect(liveText()).toBe(announced);
+    expect(announced).toContain(incomplete.en);
+  });
+
+  it.each([
+    {
+      ending: "stopped after partial text",
+      token: "Partial answer",
+      result: { truncated: false, aborted: true },
+      bubble: "Partial answer",
+      announced: "",
+    },
+    {
+      ending: "shortened",
+      token: "Partial answer",
+      result: { truncated: true },
+      bubble: "Partial answer …",
+      announced: "Partial answer …",
+    },
+    {
+      ending: "empty",
+      token: "",
+      result: { truncated: false },
+      bubble: "Failed to generate a response.",
+      announced: "Failed to generate a response.",
+    },
+  ])("[A4 reply $ending] shows no incomplete sign", async ({ token, result, bubble, announced }) => {
     mountWidget();
     await openChat();
-    status.value = { state: "error", message: "GPU device lost", reason: "gpu" };
-    await wrapper.vm.$nextTick();
+    let finish!: () => void;
+    sendMessage.mockImplementation((_text, onToken) => {
+      if (token) onToken(token);
+      return new Promise((resolve) => {
+        finish = () => resolve({ text: token, ...result });
+      });
+    });
+    await enterDraft("Question");
+    expect(liveText()).toBe("Assistant is typing");
+
+    finish();
+    await jest.runAllTimersAsync();
+
+    expect(lastBubble().element.textContent).toBe(bubble);
+    expect(liveText()).toBe(announced);
+    expect(wrapper.text()).not.toContain(incomplete.en);
+  });
+
+  it.each(
+    (["en", "pl"] as const).flatMap((lang) => [
+      ...(Object.keys(advice) as FailureReason[]).map((reason) => ({
+        lang,
+        name: reason as string,
+        state: { state: "error", message: "secret technical detail", reason } as ModelStatus,
+        text: `${notSent[lang]} ${advice[reason][lang]}`,
+      })),
+      {
+        lang,
+        name: "cancelled",
+        state: { state: "cancelled" } as ModelStatus,
+        text: `${notSent[lang]} ${cancelledText[lang]}`,
+      },
+    ])
+  )(
+    "[B1 Sending while failed / $name in $lang] does not send, keeps the draft and says so",
+    async ({ lang, state, text }) => {
+      mountWidget(lang);
+      await openChat();
+      await setStatus(state);
+      await enterDraft("Keep this draft");
+
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(draftValue()).toBe("Keep this draft");
+      expect(barText()).toBe(text);
+      expect(wrapper.get(".model-status .retry").text()).toBe(
+        lang === "pl" ? "Spróbuj ponownie" : "Retry"
+      );
+    }
+  );
+
+  const loading: ModelStatus[] = [{ state: "preparing", progress: 0.5 }, { state: "initializing" }];
+  const loadingCases = (["en", "pl"] as const).flatMap((lang) =>
+    loading.map((state) => ({ lang, name: state.state, state }))
+  );
+
+  it.each(loadingCases)(
+    "[B2 Sending while loading / $name in $lang] says that the model is still preparing",
+    async ({ lang, state }) => {
+      mountWidget(lang);
+      await openChat();
+      await setStatus(state);
+      await enterDraft("Keep this draft");
+
+      expect(sendMessage).not.toHaveBeenCalled();
+      expect(draftValue()).toBe("Keep this draft");
+      expect(barText()).toBe(stillPreparing[lang]);
+      expect(wrapper.find(".model-status .retry").exists()).toBe(false);
+    }
+  );
+
+  it.each(loadingCases)(
+    "[B2 Model fails after the notice / $name in $lang] keeps 'not sent' with the advice",
+    async ({ lang, state }) => {
+      mountWidget(lang);
+      await openChat();
+      await setStatus(state);
+      await enterDraft("Keep this draft");
+
+      await setStatus({ state: "error", message: "raw", reason: "network" });
+
+      expect(barText()).toBe(`${notSent[lang]} ${advice.network[lang]}`);
+      expect(wrapper.find(".model-status .retry").exists()).toBe(true);
+    }
+  );
+
+  const sendWhileFailed = async () => {
+    mountWidget();
+    await openChat();
+    await setStatus({ state: "error", message: "raw", reason: "gpu" });
+    await enterDraft("Keep this draft");
+    expect(barText()).toBe(`${notSent.en} ${advice.gpu.en}`);
+  };
+
+  it("[B3 Model becomes ready] clears the notice for good and sends nothing", async () => {
+    await sendWhileFailed();
+
+    await setStatus({ state: "ready" });
+    await jest.runAllTimersAsync();
+
+    expect(wrapper.find(".model-status").exists()).toBe(false);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(draftValue()).toBe("Keep this draft");
+    await setStatus({ state: "error", message: "raw", reason: "gpu" });
+    expect(barText()).toBe(advice.gpu.en);
+  });
+
+  it.each([
+    { action: "Retry", selector: ".model-status .retry" },
+    { action: "New chat", selector: 'button[aria-label="New chat"]' },
+  ])("[B3 $action] clears the notice and leaves the advice", async ({ selector }) => {
+    await sendWhileFailed();
+
+    await wrapper.get(selector).trigger("click");
+    await jest.runAllTimersAsync();
+
+    expect(barText()).toBe(advice.gpu.en);
+  });
+
+  it.each([
+    {
+      name: "preparing",
+      state: { state: "preparing", progress: 0.5 } as ModelStatus,
+      text: stillPreparing.pl,
+    },
+    {
+      name: "failed",
+      state: { state: "error", message: "raw", reason: "gpu" } as ModelStatus,
+      text: `${notSent.pl} ${advice.gpu.pl}`,
+    },
+    {
+      name: "cancelled",
+      state: { state: "cancelled" } as ModelStatus,
+      text: `${notSent.pl} ${cancelledText.pl}`,
+    },
+  ])("[B3 lang change / model $name] translates the visible notice", async ({ state, text }) => {
+    mountWidget("en");
+    await openChat();
+    await setStatus(state);
     await enterDraft("Keep this draft");
 
-    expect(sendMessage).not.toHaveBeenCalled();
-    expect((wrapper.get("textarea").element as HTMLTextAreaElement).value).toBe("Keep this draft");
-    expect(wrapper.get(".model-status").text()).toContain(advice.gpu.en);
-    expect(wrapper.get(".model-status").text()).not.toContain("has not been sent");
+    await wrapper.setProps({ lang: "pl" });
+
+    expect(barText()).toBe(text);
   });
 });
