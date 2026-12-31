@@ -46,3 +46,8 @@ is one OpenSpec change; its spec changes modify the current-behaviour specs in `
 
 - `fix-engine-failure-handling` comes before `add-download-consent` and `fix-chat-reply-states`, which build on its error states.
 - `support-cross-origin-embedding` comes before `reduce-webllm-bundle`: both change how the worker starts.
+
+## Open items
+
+- **T5, small screens and accessibility:** the browser test covers the worker, a second origin and the policy only. `improve-chat-accessibility` is the place for the rest.
+- **Model hosts for `connect-src`:** the list in the README comes from the code, not from a real model load. It needs one load on a machine with WebGPU (task 4.2 of `support-cross-origin-embedding`).

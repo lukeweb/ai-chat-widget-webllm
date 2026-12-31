@@ -5,10 +5,12 @@ module.exports = {
   moduleNameMapper: {
     "^@/config/appConfig$": "<rootDir>/tests/mocks/appConfigMock.cjs",
     "^@/(.*)$": "<rootDir>/src/$1",
-    "^\\./aiEngine\\.worker\\?worker$": "<rootDir>/tests/mocks/workerMock.ts",
+    "^\\./aiEngine\\.worker\\?worker&url$": "<rootDir>/tests/mocks/workerUrlMock.ts",
+    "^\\./engineWorker$": "<rootDir>/tests/mocks/workerMock.ts",
   },
   transform: {
     "^.+\\.vue$": "<rootDir>/tests/mocks/vueTransformer.cjs",
+    "^.+/src/config/appConfig\\.ts$": "<rootDir>/tests/mocks/appConfigTransformer.cjs",
     "^.+\\.tsx?$": [
       "ts-jest",
       {

@@ -41,13 +41,14 @@ From web standards, not run here:
 New file `src/services/engineWorker.ts` exports `createEngineWorker()`:
 
 1. Import the built address with `./aiEngine.worker?worker&url` and resolve it against the page address. In a build it is already absolute; on the development server it is root-relative.
-2. If its origin equals `self.origin`, construct the worker directly.
+2. If its origin equals `self.origin`, or `self.location.origin` while `self.origin` is not `"null"`, construct the worker directly.
 3. Otherwise, construct it from a blob whose only content is a static import of the absolute address.
 
 `aiEngine.ts` calls this function where it now constructs the worker.
 
 - **Why compare origins instead of catching the error:** browsers may report the refusal as an exception or as a later error event. The comparison behaves the same everywhere.
-- **Why `self.origin`:** in a sandboxed frame it is the effective origin, while `location.origin` is not.
+- **Why `self.origin`:** in a sandboxed frame it is the effective origin (`"null"`), while `location.origin` is not.
+- **Why also `self.location.origin`:** a page script with a top-level `var origin` replaces `self.origin`, but it cannot replace `location.origin`. Found in the security review during the build.
 - **Why not always use a blob:** same-origin hosts would need to allow `blob:`, and the page's policy would start to apply to the worker.
 - **Why a static import:** messages sent to the worker wait until its module graph has run. A dynamic import could lose the first message.
 - **Blob address:** it is not revoked. It holds about 100 bytes per start, and early revocation is a compatibility risk.
@@ -77,7 +78,7 @@ Set `build.rolldownOptions.output.entryFileNames` to `widget.js`. The chunk and 
 
 - **Root instead of `assets/`:** hosts get a simple cache rule. `widget.js` is revalidated, and `assets/*` is cached for a long time.
 - **No query string:** chunks may import shared code from `widget.js` by its plain address. A page that loads `widget.js?v=2` could then run the entry twice or mix two releases. The README tells hosts to use the address as it is.
-- **Previous release:** the README advises keeping the previous release's `assets/` for the cache lifetime, because open pages load chunks on demand.
+- **Previous release:** the README advises keeping the previous release's `assets/` for as long as pages with the older entry may still be open, because they load chunks on demand.
 
 Alternatives:
 
@@ -152,5 +153,7 @@ What the tool must do: start Chromium, serve a page from a chosen address with c
 - **`main.ts` and the widget element may change in `harden-runtime-content-loading`** → the entry tests are written against the state after that change.
 
 ## Open Questions
+
+Decided on 2026-12-30: yes, both are added.
 
 1. May the project add `@playwright/test` as a development dependency and a CI step that installs Chromium? Recommendation: yes. Decision 8 says what is built otherwise.

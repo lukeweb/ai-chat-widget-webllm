@@ -23,4 +23,6 @@ export class MockWorker extends EventTarget {
   }
 }
 
+export const createEngineWorker = (): MockWorker => new MockWorker();
+
 export default MockWorker;

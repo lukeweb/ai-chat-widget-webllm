@@ -13,7 +13,7 @@ import {
 } from "@/config/appConfig";
 import { contentReady } from "@/services/content";
 import { buildSystemPrompt, buildUserMessage } from "@/services/prompt";
-import EngineWorker from "./aiEngine.worker?worker";
+import { createEngineWorker } from "./engineWorker";
 import { errorMessage, failureReason, isContextOverflow, type FailureReason } from "./engineErrors";
 import { retrieve } from "./retriever";
 
@@ -148,7 +148,7 @@ export const initializeModel = async (): Promise<void> => {
 
 export const initEngine = async (onProgress: (p: number, text: string) => void): Promise<void> => {
   if (!initPromise) {
-    const newWorker = new EngineWorker();
+    const newWorker = createEngineWorker();
     worker = newWorker;
 
     // WebLLM never settles its requests when the worker dies, so the load is raced against this.

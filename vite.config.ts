@@ -34,9 +34,23 @@ const settingsCheck = (): Plugin => ({
 
 // https://vite.dev/config/
 export default defineConfig({
-  // Relative base: chunks and the worker are resolved against the widget script, so the widget
-  // also works when its script is served from another origin than the host page.
+  // Relative base: the addresses of chunks and of the worker are resolved against the script that
+  // refers to them, not against the host page, so they stay on the origin that serves the widget.
+  // Browsers refuse to start a worker from another origin; src/services/engineWorker.ts handles that.
   base: './',
+  build: {
+    rolldownOptions: {
+      output: {
+        // A stable address for host pages. Chunks and the worker keep their hashed names in assets/.
+        entryFileNames: 'widget.js',
+      },
+    },
+  },
+  // Module workers, as on the development server: relative addresses in the worker are then resolved
+  // from its real file, also when it is imported by a blob.
+  worker: {
+    format: 'es',
+  },
   plugins: [
     settingsCheck(),
     vue({

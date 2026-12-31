@@ -42,3 +42,9 @@ jobs:
 
       - name: Run tests
         run: yarn test
+
+      - name: Install Chromium for browser tests
+        run: yarn playwright install --with-deps chromium
+
+      - name: Run browser tests
+        run: yarn test:e2e

@@ -12,6 +12,7 @@
     "type-check": "vue-tsc --build",
     "test": "jest",
     "test:type-check": "tsc --project tsconfig.test.json --noEmit",
+    "test:e2e": "playwright test",
     "lint": "eslint ."
   },
   "dependencies": {
@@ -22,6 +23,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10",
+    "@playwright/test": "^1.66.1",
     "@tsconfig/node24": "^24.0.5",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.5",

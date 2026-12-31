@@ -1,6 +1,8 @@
 export interface EmbedAttributes {
   contentSrc?: string;
   lang?: string;
+  /** Lets the widget's styles pass a page policy that allows styles only by nonce. */
+  nonce?: string;
 }
 
 /**
@@ -12,8 +14,11 @@ export const readEmbedAttributes = (root: ParentNode): EmbedAttributes => {
   const attributes: EmbedAttributes = {};
   const contentSrc = script?.dataset.contentSrc?.trim();
   const lang = script?.dataset.lang?.trim();
+  // The property: browsers hide the value of the attribute when the policy comes from a header.
+  const nonce = script?.nonce;
 
   if (contentSrc) attributes.contentSrc = contentSrc;
   if (lang) attributes.lang = lang;
+  if (nonce) attributes.nonce = nonce;
   return attributes;
 };

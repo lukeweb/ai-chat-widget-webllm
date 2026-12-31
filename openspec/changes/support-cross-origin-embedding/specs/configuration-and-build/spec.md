@@ -41,6 +41,25 @@ The system SHALL use relative asset addresses so that chunks and the worker are 
 - **WHEN** a page loads the widget script from another origin
 - **THEN** the chunks and the worker file are requested from the script's origin
 
+### Requirement: Continuous integration
+
+The system SHALL lint, type-check the application and the tests, build without a `.env` file, run the tests and run a browser test of the build on Node.js 22 for pushes and pull requests to `main`.
+
+#### Scenario: Pull request to main
+
+- **WHEN** a pull request targets `main`
+- **THEN** dependencies are installed from the frozen lockfile and every check runs in sequence, with a failing step stopping the job
+
+#### Scenario: Push to another branch
+
+- **WHEN** a commit is pushed to a branch without a pull request to `main`
+- **THEN** the workflow does not run
+
+#### Scenario: Built widget in a browser
+
+- **WHEN** the build has succeeded in CI
+- **THEN** the built widget is loaded in Chromium from a second origin, and the job fails if the model worker does not start
+
 ### Requirement: Unit test environment
 
 The system SHALL run tests with Jest in a Node environment by default, with the application configuration and the engine worker replaced by mocks, except in tests that target those modules directly.
